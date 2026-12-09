@@ -83,12 +83,15 @@ DEPS    := $(OBJECTS:.o=.d)
 #   src/nnue_embedded_data.S) so the engine works standalone without a .nnue
 #   file sitting next to the executable. Override with:
 #     make NNUE_FILE=/path/to/other.nnue
+#   The network must be in the Chimaera format (see thrawn-nnue/docs/
+#   chimaera_spec.md); thrawn-nn-2 and older are a different architecture and
+#   will not load.
 ###############################################################################
-NNUE_FILE ?= $(abspath nn/thrawn-nn-2.nnue)
+NNUE_FILE ?= $(abspath nn/thrawn-nn-3.nnue)
 NNUE_NAME := $(basename $(notdir $(NNUE_FILE)))
 EMBED_OBJ := src/nnue_embedded_data.o
 
-# Surfaced in UCI info strings (e.g. "Loaded embedded default NNUE (thrawn-nn-2)").
+# Surfaced in UCI info strings (e.g. "Loaded embedded default NNUE (thrawn-nn-3)").
 CPPFLAGS += -DNNUE_EMBED_NAME='"$(NNUE_NAME)"'
 
 # Skip this check for clean/distclean, which don't need the net present.

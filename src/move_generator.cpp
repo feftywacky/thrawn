@@ -421,18 +421,6 @@ int make_move_impl(thrawn::Position* pos, int move, int move_type, int ply, bool
     const int enemy_side = moving_side ^ 1;
     const uint64_t source_bb = square_bb(source);
     const uint64_t target_bb = square_bb(target);
-    const int nnue_ply = stack_ply;  // guaranteed >= 0 by the check above
-    const bool use_nnue = update_nnue && nnue_loaded();
-    NnuePieceUpdate nnue_updates[8];
-    int nnue_update_count = 0;
-    auto queue_nnue_remove = [&](int update_piece, int update_square) {
-        if (use_nnue)
-            nnue_updates[nnue_update_count++] = {update_piece, update_square, false};
-    };
-    auto queue_nnue_add = [&](int update_piece, int update_square) {
-        if (use_nnue)
-            nnue_updates[nnue_update_count++] = {update_piece, update_square, true};
-    };
 
     const int opponent_king = (moving_side == white) ? k : K;
     if (is_capture_move && get_bit(pos->piece_bitboards[opponent_king], target))
@@ -448,7 +436,6 @@ int make_move_impl(thrawn::Position* pos, int move, int move_type, int ply, bool
     pos->zobristKey ^= pos->piece_hashkey[piece][source];
     pos->zobristKey ^= pos->piece_hashkey[piece][target];
     pos->mailbox[source] = -1;
-    queue_nnue_remove(piece, source);
 
     pos->fifty_move++;
     if (piece == P || piece == p)
@@ -470,7 +457,6 @@ int make_move_impl(thrawn::Position* pos, int move, int move_type, int ply, bool
             pop_bit(pos->piece_bitboards[captured], target);
             pos->occupancies[enemy_side] &= ~target_bb;
             pos->zobristKey ^= pos->piece_hashkey[captured][target];
-            queue_nnue_remove(captured, target);
         }
     }
 
@@ -480,11 +466,6 @@ int make_move_impl(thrawn::Position* pos, int move, int move_type, int ply, bool
         set_bit(pos->piece_bitboards[promoted_piece], target);
         pos->zobristKey ^= pos->piece_hashkey[piece][target];
         pos->zobristKey ^= pos->piece_hashkey[promoted_piece][target];
-        queue_nnue_add(promoted_piece, target);
-    }
-    else
-    {
-        queue_nnue_add(piece, target);
     }
 
     // Final occupant of the target square (overwrites any captured piece there).
@@ -506,7 +487,6 @@ int make_move_impl(thrawn::Position* pos, int move, int move_type, int ply, bool
         pos->occupancies[enemy_side] &= ~captured_bb;
         pos->zobristKey ^= pos->piece_hashkey[captured_piece][captured_square];
         pos->mailbox[captured_square] = -1;
-        queue_nnue_remove(captured_piece, captured_square);
     }
 
     if (pos->enpassant != null_sq)
@@ -530,8 +510,6 @@ int make_move_impl(thrawn::Position* pos, int move, int move_type, int ply, bool
             pos->zobristKey ^= pos->piece_hashkey[R][f1];
             pos->mailbox[h1] = -1;
             pos->mailbox[f1] = R;
-            queue_nnue_remove(R, h1);
-            queue_nnue_add(R, f1);
         }
         else if (target == c1)
         {
@@ -542,8 +520,6 @@ int make_move_impl(thrawn::Position* pos, int move, int move_type, int ply, bool
             pos->zobristKey ^= pos->piece_hashkey[R][d1];
             pos->mailbox[a1] = -1;
             pos->mailbox[d1] = R;
-            queue_nnue_remove(R, a1);
-            queue_nnue_add(R, d1);
         }
         else if (target == g8)
         {
@@ -554,8 +530,6 @@ int make_move_impl(thrawn::Position* pos, int move, int move_type, int ply, bool
             pos->zobristKey ^= pos->piece_hashkey[r][f8];
             pos->mailbox[h8] = -1;
             pos->mailbox[f8] = r;
-            queue_nnue_remove(r, h8);
-            queue_nnue_add(r, f8);
         }
         else if (target == c8)
         {
@@ -566,8 +540,6 @@ int make_move_impl(thrawn::Position* pos, int move, int move_type, int ply, bool
             pos->zobristKey ^= pos->piece_hashkey[r][d8];
             pos->mailbox[a8] = -1;
             pos->mailbox[d8] = r;
-            queue_nnue_remove(r, a8);
-            queue_nnue_add(r, d8);
         }
     }
 
@@ -610,12 +582,10 @@ int make_move_impl(thrawn::Position* pos, int move, int move_type, int ply, bool
         }
     }
 
-    if (use_nnue)
-    {
-        nnue_copy_parent_to_child(pos, nnue_ply);
-        nnue_apply_piece_updates(pos, nnue_ply, nnue_updates, nnue_update_count);
-        nnue_debug_check(pos);
-    }
+    // The accumulator for this ply is rebuilt lazily, from the board, the
+    // first time the position is evaluated.
+    if (update_nnue)
+        nnue_on_move(pos, stack_ply);
     return 1;
 }
 
@@ -736,7 +706,7 @@ void make_null_move(thrawn::Position* pos, int ply)
 
     save_undo(pos, 0, ply);
 
-    nnue_copy_parent_to_child(pos, ply);
+    nnue_on_null_move(pos, ply);
 
     if (pos->enpassant != null_sq)
         pos->zobristKey ^= pos->enpassant_hashkey[pos->enpassant];
@@ -767,12 +737,8 @@ int make_root_move(thrawn::Position* pos, int move, int move_type)
         return 0;
     }
 
-    if (nnue_loaded())
-        nnue_promote_to_root(pos, 1);
-    else
-        pos->nnue_stack[0].valid = false;
     pos->ply = 0;
-    nnue_debug_check(pos);
+    nnue_refresh_root(pos);
     return 1;
 }
 

@@ -1,7 +1,8 @@
 // Embeds the default NNUE network directly into the binary via .incbin, so the
 // engine works standalone without the .nnue file sitting next to the executable.
 // NNUE_EMBED_PATH is supplied by the Makefile (-DNNUE_EMBED_PATH="...").
-// See nnue.cpp's load_embedded_network() for the consumer.
+// See nnue.cpp's load_embedded_network() for the consumer. The blob is aligned
+// to 64 bytes so its weight tables can be used in place by the SIMD kernels.
 //
 // Mach-O (macOS) requires its own segment/section syntax and a leading
 // underscore on C symbol names; every other target here (ELF/Linux, PE/COFF
@@ -10,6 +11,7 @@
     .section __TEXT,__const
     .globl _g_embedded_nnue_data
     .globl _g_embedded_nnue_end
+    .p2align 6
 _g_embedded_nnue_data:
     .incbin NNUE_EMBED_PATH
 _g_embedded_nnue_end:
@@ -17,6 +19,7 @@ _g_embedded_nnue_end:
     .section .rodata
     .globl g_embedded_nnue_data
     .globl g_embedded_nnue_end
+    .p2align 6
 g_embedded_nnue_data:
     .incbin NNUE_EMBED_PATH
 g_embedded_nnue_end:

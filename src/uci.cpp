@@ -15,6 +15,7 @@
 #include "globals.h"
 #include "constants.h"
 #include "nnue.h"
+#include "nnue_tool.h"
 #include "timeman.h"
 #include "threading.h"
 #include <stdlib.h>
@@ -140,7 +141,8 @@ static void uci_report_raw_nnue(const char* command) {
     thrawn::Position scratch;
     parse_fen(&scratch, fen.c_str());
 
-    std::cout << "info string nnue score_stm " << nnue_evaluate_raw(&scratch) << "\n";
+    std::cout << "info string nnue " << nnue_trace_line(&scratch) << "\n";
+    std::cout << "info string nnue features " << nnue_feature_line(&scratch) << "\n";
 }
 
 static void uci_report_engine_nnue(const char* command) {
@@ -161,99 +163,6 @@ static void uci_report_engine_nnue(const char* command) {
     std::cout << "info string engine nnue score " << evaluate(&scratch) << "\n";
 }
 
-static std::string uci_move_to_string(int move) {
-    std::string text;
-    text += square_to_coordinates[get_move_source(move)];
-    text += square_to_coordinates[get_move_target(move)];
-
-    const int promoted_piece = get_promoted_piece(move);
-    if (promoted_piece != 0) {
-        text += static_cast<char>(std::tolower(ascii_pieces[promoted_piece]));
-    }
-    return text;
-}
-
-static bool uci_nnue_verify_recursive(thrawn::Position* pos,
-                                      int depth,
-                                      int max_nodes,
-                                      int& visited_nodes,
-                                      float& max_parity_error_cp,
-                                      std::string& error) {
-    if (!nnue_verify_position(pos, &error)) {
-        return false;
-    }
-    float parity_error_cp = 0.0f;
-    if (!nnue_measure_evaluation_parity(pos, &parity_error_cp, &error)) {
-        return false;
-    }
-    max_parity_error_cp = std::max(max_parity_error_cp, parity_error_cp);
-
-    if (depth <= 0 || visited_nodes >= max_nodes || pos->ply >= MAX_DEPTH - 1) {
-        return true;
-    }
-
-    ++visited_nodes;
-
-    const bool in_check = is_square_under_attack(
-        pos,
-        (pos->colour_to_move == white)
-            ? get_lsb_index(pos->piece_bitboards[K])
-            : get_lsb_index(pos->piece_bitboards[k]),
-        pos->colour_to_move ^ 1
-    );
-
-    if (!in_check && !noMajorsOrMinorsPieces(pos)) {
-        pos->ply++;
-        pos->repetition_index++;
-        pos->repetition_table[pos->repetition_index] = pos->zobristKey;
-        make_null_move(pos, pos->ply);
-
-        if (!uci_nnue_verify_recursive(pos, depth - 1, max_nodes, visited_nodes, max_parity_error_cp, error)) {
-            error = "after null move: " + error;
-            unmake_null_move(pos, pos->ply);
-            pos->ply--;
-            pos->repetition_index--;
-            return false;
-        }
-
-        unmake_null_move(pos, pos->ply);
-        pos->ply--;
-        pos->repetition_index--;
-    }
-
-    MoveList moves;
-    generate_moves(pos, all_moves, moves);
-    for (int move : moves) {
-        if (visited_nodes >= max_nodes) {
-            break;
-        }
-
-        pos->ply++;
-        pos->repetition_index++;
-        pos->repetition_table[pos->repetition_index] = pos->zobristKey;
-
-        if (!make_move_on_board(pos, move, all_moves, pos->ply)) {
-            pos->ply--;
-            pos->repetition_index--;
-            continue;
-        }
-
-        if (!uci_nnue_verify_recursive(pos, depth - 1, max_nodes, visited_nodes, max_parity_error_cp, error)) {
-            error = "after move " + uci_move_to_string(move) + ": " + error;
-            unmake_move(pos, pos->ply);
-            pos->ply--;
-            pos->repetition_index--;
-            return false;
-        }
-
-        unmake_move(pos, pos->ply);
-        pos->ply--;
-        pos->repetition_index--;
-    }
-
-    return true;
-}
-
 static void uci_verify_nnue_search(const char* command, thrawn::Position* pos) {
     if (!nnue_loaded()) {
         std::cout << "info string NNUE not loaded\n";
@@ -268,19 +177,12 @@ static void uci_verify_nnue_search(const char* command, thrawn::Position* pos) {
 
     constexpr int kMaxVerifyNodes = 5000;
     int visited_nodes = 0;
-    float max_parity_error_cp = 0.0f;
     std::string error;
-    const bool ok = uci_nnue_verify_recursive(pos,
-                                              depth,
-                                              kMaxVerifyNodes,
-                                              visited_nodes,
-                                              max_parity_error_cp,
-                                              error);
+    const bool ok = nnue_verify_tree(pos, depth, kMaxVerifyNodes, visited_nodes, error);
 
     if (ok) {
         std::cout << "info string NNUE verify ok depth " << depth
-                  << " nodes " << visited_nodes
-                  << " parity_cp " << max_parity_error_cp << "\n";
+                  << " nodes " << visited_nodes << "\n";
     } else {
         std::cout << "info string NNUE verify failed depth " << depth
                   << " nodes " << visited_nodes
