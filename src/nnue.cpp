@@ -160,6 +160,10 @@ struct Network {
     const int16_t* pk1w = nullptr;      // [kPkInputs][kPkHidden]
     const int16_t* pk1b = nullptr;      // [kPkHidden]
     const int32_t* pk2b = nullptr;      // [kHalf]
+    // A block whose output weights are all zero contributes nothing, and the
+    // evaluation then skips the work that would feed it.
+    bool has_tension = true;
+    bool has_gate = true;
 
     // The small layers are re-laid for the kernels, per output bucket where
     // the layer has buckets:
@@ -255,10 +259,14 @@ bool parse_network(const unsigned char* data, std::size_t size, Network& net, st
     net.kps = take_i16(static_cast<std::size_t>(kKpsInputs) * kAcc);
     net.acc_bias = take_i16(kAcc);
     net.ten = take_i16(static_cast<std::size_t>(kTenInputs) * kTenWidth);
+    net.has_tension = std::any_of(net.ten, net.ten + static_cast<std::size_t>(kTenInputs) * kTenWidth,
+                                  [](int16_t w) { return w != 0; });
     net.pk1w = take_i16(kPkInputs * kPkHidden);
     net.pk1b = take_i16(kPkHidden);
     const int8_t* pk2w = reinterpret_cast<const int8_t*>(take(kPkHidden * kHalf));           // [hidden][output]
     net.pk2b = take_i32(kHalf);
+    net.has_gate = std::any_of(pk2w, pk2w + kPkHidden * kHalf, [](int8_t w) { return w != 0; }) ||
+                   std::any_of(net.pk2b, net.pk2b + kHalf, [](int32_t b) { return b != 0; });
     const int8_t* l1w = reinterpret_cast<const int8_t*>(take(kAcc * kOutputBuckets * kL1));  // [input][bucket][output]
     const int32_t* l1b = take_i32(kOutputBuckets * kL1);
     const int16_t* l2w = take_i16(kL2In * kOutputBuckets * kL2);                             // [input][bucket][output]
@@ -410,6 +418,18 @@ std::vector<std::string> candidate_paths(const std::string& path) {
 // Features
 // ---------------------------------------------------------------------------
 
+// Asks for every cache line of [address, address + bytes).
+inline void prefetch_bytes(const void* address, std::size_t bytes) {
+#if defined(__GNUC__) || defined(__clang__)
+    const char* p = static_cast<const char*>(address);
+    for (std::size_t offset = 0; offset < bytes; offset += 64)
+        __builtin_prefetch(p + offset, 0, 3);
+#else
+    (void)address;
+    (void)bytes;
+#endif
+}
+
 inline int lsb(uint64_t bb) {
     return get_lsb_index(bb);
 }
@@ -504,11 +524,15 @@ uint64_t pinned_pieces(const thrawn::Position* pos, const NnueFeatures& f, int c
 //   hanging  attacked by any enemy piece, defended by none, and not `lesser`
 //   pinned   absolutely pinned to its own king
 // Requires both kings on the board.
-NnueFeatures compute_features(const thrawn::Position* pos) {
+// `with_tension == false` leaves the tension planes empty, for a network that
+// has no tension block.
+NnueFeatures compute_features(const thrawn::Position* pos, bool with_tension = true) {
     NnueFeatures f;
     f.pieces = pos->piece_bitboards;
     f.board = pos->mailbox;
     f.tension = {0, 0, 0};
+    if (!with_tension)
+        return f;
 
     const uint64_t side[2] = {colour_pieces(f, white), colour_pieces(f, black)};
     const uint64_t occ = side[white] | side[black];
@@ -597,10 +621,19 @@ struct Changes {
     void clear() { kps_add.count = kps_sub.count = ten_add.count = ten_sub.count = 0; }
 };
 
+// Registers per accumulator tile: as many as `most` allows while tiles still
+// divide the tension width (and with it the accumulator).
+constexpr int tile_registers(int lanes, int most) {
+    for (int regs = most; regs > 1; --regs)
+        if (kTenWidth % (regs * lanes) == 0)
+            return regs;
+    return 1;
+}
+
 #if defined(USE_AVX512)
 using Vec = __m512i;
 constexpr int kVecLanes = 32;
-constexpr int kTileRegs = 12;
+constexpr int kTileRegs = tile_registers(kVecLanes, 12);
 inline Vec vec_load(const int16_t* p) { return _mm512_loadu_si512(p); }
 inline void vec_store(int16_t* p, Vec v) { _mm512_storeu_si512(p, v); }
 inline Vec vec_add(Vec a, Vec b) { return _mm512_add_epi16(a, b); }
@@ -608,7 +641,7 @@ inline Vec vec_sub(Vec a, Vec b) { return _mm512_sub_epi16(a, b); }
 #elif defined(USE_AVX2)
 using Vec = __m256i;
 constexpr int kVecLanes = 16;
-constexpr int kTileRegs = 12;
+constexpr int kTileRegs = tile_registers(kVecLanes, 12);
 inline Vec vec_load(const int16_t* p) { return _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p)); }
 inline void vec_store(int16_t* p, Vec v) { _mm256_storeu_si256(reinterpret_cast<__m256i*>(p), v); }
 inline Vec vec_add(Vec a, Vec b) { return _mm256_add_epi16(a, b); }
@@ -616,7 +649,7 @@ inline Vec vec_sub(Vec a, Vec b) { return _mm256_sub_epi16(a, b); }
 #elif defined(USE_NEON)
 using Vec = int16x8_t;
 constexpr int kVecLanes = 8;
-constexpr int kTileRegs = 24;
+constexpr int kTileRegs = tile_registers(kVecLanes, 24);
 inline Vec vec_load(const int16_t* p) { return vld1q_s16(p); }
 inline void vec_store(int16_t* p, Vec v) { vst1q_s16(p, v); }
 inline Vec vec_add(Vec a, Vec b) { return vaddq_s16(a, b); }
@@ -960,15 +993,32 @@ inline uint32_t encoder_context(const NnueFeatures& f, int perspective) {
 // The encoder's output for one perspective, from the cache when this pawn
 // structure and king-zone context has been seen. The returned pointer is only
 // valid until the next call with the same cache.
+// Full-avalanche 64-bit mixer (the MurmurHash3 finaliser).
+inline uint64_t mix64(uint64_t v) {
+    v ^= v >> 33;
+    v *= 0xFF51AFD7ED558CCDULL;
+    v ^= v >> 33;
+    v *= 0xC4CEB9FE1A85EC53ULL;
+    v ^= v >> 33;
+    return v;
+}
+
+// The cache slot of one perspective's pawn structure. Every pawn square has
+// to reach the index: the low bits of a plain product depend only on the low
+// bits of its factors, which would leave half the board out of the slot.
+inline NnuePkEntry& encoder_slot(NnuePkCache& cache, const NnueFeatures& f, uint32_t context) {
+    const uint64_t hash = mix64(f.pieces[P] ^ mix64(f.pieces[p] + 0x9E3779B97F4A7C15ULL * (context + 1)));
+    return cache.entries[hash & (thrawn::NNUE_PK_CACHE_SIZE - 1)];
+}
+
+// The gate of a network without a pawn encoder.
+alignas(kAlign) constexpr int16_t kZeroGate[kHalf] = {};
+
 const int16_t* cached_gate(NnuePkCache& cache, const Network& net, const NnueFeatures& f, int perspective) {
     const uint64_t white_pawns = f.pieces[P];
     const uint64_t black_pawns = f.pieces[p];
     const uint32_t context = encoder_context(f, perspective);
-
-    const uint64_t hash = (white_pawns * 0x9E3779B97F4A7C15ULL) ^
-                          (black_pawns * 0xC2B2AE3D27D4EB4FULL) ^
-                          ((context + 1) * 0x165667B19E3779F9ULL);
-    NnuePkEntry& entry = cache.entries[(hash ^ (hash >> 29)) & (thrawn::NNUE_PK_CACHE_SIZE - 1)];
+    NnuePkEntry& entry = encoder_slot(cache, f, context);
 
     ++cache.probes;
     if (entry.generation != net.generation || entry.white_pawns != white_pawns ||
@@ -1450,22 +1500,30 @@ int evaluate_position(thrawn::Position* pos, const Network& net, Trace* trace) {
 
     NnueState& state = pos->nnue_stack[static_cast<std::size_t>(ply)];
     if (!state.features_ready) {
-        state.features = compute_features(pos);
+        state.features = compute_features(pos, net.has_tension);
         state.features_ready = true;
     }
+    // The encoder cache does not fit in the CPU's caches either: ask for both
+    // entries now, so they arrive while the accumulators are brought up to date.
+    NnuePkCache& cache = pos->nnue_stack.pk_cache();
+    if (net.has_gate)
+        for (int perspective = white; perspective <= black; ++perspective)
+            prefetch_bytes(&encoder_slot(cache, state.features, encoder_context(state.features, perspective)),
+                           sizeof(NnuePkEntry));
+
     for (int perspective = white; perspective <= black; ++perspective)
         if (state.acc_ply[perspective] < 0)
             update_accumulator(pos, ply, perspective, net);
 
     // Each half is activated right after its encoder lookup: the second lookup
     // may reuse the cache slot the first one returned.
-    NnuePkCache& cache = pos->nnue_stack.pk_cache();
     alignas(kAlign) uint8_t x[kAcc];
     for (int side = 0; side < 2; ++side) {
         const int perspective = side_to_move ^ side;
         const int holder = state.acc_ply[perspective];
         const int16_t* acc = pos->nnue_stack[static_cast<std::size_t>(holder)].acc[perspective].data();
-        pairwise(acc, cached_gate(cache, net, state.features, perspective), x + side * kHalf);
+        const int16_t* gate = net.has_gate ? cached_gate(cache, net, state.features, perspective) : kZeroGate;
+        pairwise(acc, gate, x + side * kHalf);
     }
 
     const int bucket = output_bucket(state.features);
@@ -1649,7 +1707,7 @@ bool nnue_verify_position(thrawn::Position* pos, std::string* error) {
     Trace fast;
     evaluate_position(pos, *net, &fast);
 
-    const NnueFeatures features = compute_features(pos);
+    const NnueFeatures features = compute_features(pos, net->has_tension);
     Trace reference;
     reference_trace(*net, features, pos->colour_to_move, reference);
 
@@ -1699,7 +1757,7 @@ void nnue_debug_check(const thrawn::Position* pos) {
     const NnueState& state = pos->nnue_stack[static_cast<std::size_t>(pos->ply)];
     if (!state.features_ready)
         return;
-    const NnueFeatures features = compute_features(pos);
+    const NnueFeatures features = compute_features(pos, net->has_tension);
     bool ok = state.features.pieces == features.pieces && state.features.tension == features.tension;
     for (int perspective = white; ok && perspective <= black; ++perspective) {
         const int holder = state.acc_ply[perspective];

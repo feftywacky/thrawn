@@ -13,7 +13,12 @@ namespace thrawn {
 // Chimaera network dimensions the position state depends on. The rest of the
 // architecture lives in nnue.cpp; the format contract is
 // thrawn-nnue/docs/chimaera_spec.md.
-constexpr int NNUE_ACC_SIZE = 768;                   // accumulator width per perspective
+// The accumulator width is fixed at build time (`make NNUE_WIDTH=512`) and must
+// match the network file, which the loader checks.
+#ifndef THRAWN_NNUE_WIDTH
+#define THRAWN_NNUE_WIDTH 768
+#endif
+constexpr int NNUE_ACC_SIZE = THRAWN_NNUE_WIDTH;     // accumulator width per perspective
 constexpr int NNUE_HALF_SIZE = NNUE_ACC_SIZE / 2;    // pairwise output per perspective
 constexpr int NNUE_TENSION_PLANES = 3;               // lesser, hanging, pinned
 constexpr int NNUE_KING_KEYS = 16;                   // king bucket x horizontal mirror

@@ -94,6 +94,10 @@ EMBED_OBJ := src/nnue_embedded_data.o
 # Surfaced in UCI info strings (e.g. "Loaded embedded default NNUE (thrawn-nn-3)").
 CPPFLAGS += -DNNUE_EMBED_NAME='"$(NNUE_NAME)"'
 
+# Accumulator width the engine is built for; it must match the network file.
+NNUE_WIDTH ?= 768
+CPPFLAGS += -DTHRAWN_NNUE_WIDTH=$(NNUE_WIDTH)
+
 # Skip this check for clean/distclean, which don't need the net present.
 ifeq ($(filter clean distclean,$(MAKECMDGOALS)),)
 ifeq ($(wildcard $(NNUE_FILE)),)
