@@ -12,6 +12,8 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstddef>
+#include <memory>
+#include <vector>
 
 #if !defined(_WIN32)
 #include <pthread.h>
@@ -26,6 +28,13 @@ bool search_silent = false;
 namespace {
 
 constexpr std::size_t kSearchThreadStackSize = 8U * 1024U * 1024U;
+
+// The positions the search threads work on, one per thread. They outlive the
+// search: a position's NNUE caches (accumulator refresh entries and pawn
+// encoder outputs) are exact for what they key on, so they serve every later
+// search with the same network, and the searches of one game walk mostly the
+// same pawn structures. Assigning to a position keeps its caches.
+std::vector<std::unique_ptr<thrawn::Position>> searchPositions;
 
 #if !defined(_WIN32)
 struct SearchThreadContext {
@@ -487,10 +496,16 @@ void search_position_threaded(thrawn::Position* rootPos, int maxDepth, int numTh
         threadDatas[i].resetThreadData();
     }
 
+    const std::size_t threadCount = static_cast<std::size_t>(numThreads);
+    if (searchPositions.size() > threadCount)
+        searchPositions.resize(threadCount);
+    while (searchPositions.size() < threadCount)
+        searchPositions.push_back(std::make_unique<thrawn::Position>());
     std::vector<thrawn::Position*> positionCopies;
-    positionCopies.reserve(numThreads);
-    for (int i = 0; i < numThreads; i++) {
-        positionCopies.push_back(new thrawn::Position(*rootPos));
+    positionCopies.reserve(threadCount);
+    for (std::size_t i = 0; i < threadCount; i++) {
+        *searchPositions[i] = *rootPos;
+        positionCopies.push_back(searchPositions[i].get());
     }
 
     if (numThreads == 1) {
@@ -528,10 +543,6 @@ void search_position_threaded(thrawn::Position* rootPos, int maxDepth, int numTh
 #endif
     }
     
-    for (int i = 0; i < numThreads; i++) {
-        delete positionCopies[i];
-    }
-
     total_nodes.store(exact_node_total(numThreads), std::memory_order_relaxed);
 
     // After all threads have finished, select the best result.
