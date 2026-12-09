@@ -3,6 +3,7 @@
 #include "bitboard.h"
 #include "bitboard_helpers.h"
 #include "constants.h"
+#include "evaluation.h"
 #include "fen.h"
 #include "globals.h"
 #include "move_generator.h"
@@ -66,6 +67,15 @@ struct Options {
     // rescore: plies at the start of each game to replay without recording.
     int skipPlies = 12;
 
+    // selfplay: random walks off the game, see "Random walks" below. `walks`
+    // per game position that is at least `walkMinPly` plies into the game and
+    // scored within `walkMaxScore` of level; each up to `walkLength` positions.
+    std::string walkOut;
+    int walks = 0;
+    int walkLength = 3;
+    int walkMaxScore = 600;
+    int walkMinPly = 15;
+
     int reportEvery = 100;
 };
 
@@ -107,6 +117,11 @@ bool parse_options(int argc, char** argv, Options& o, std::string& error) {
         else if (key == "drawadjminply") o.drawAdjMinPly = i32();
         else if (key == "maxplies") o.maxPlies = i32();
         else if (key == "skipplies") o.skipPlies = i32();
+        else if (key == "walkout") o.walkOut = value;
+        else if (key == "walks") o.walks = i32();
+        else if (key == "walklen") o.walkLength = i32();
+        else if (key == "walkmaxscore") o.walkMaxScore = i32();
+        else if (key == "walkminply") o.walkMinPly = i32();
         else if (key == "report") o.reportEvery = i32();
         else {
             error = "unknown option '" + key + "'";
@@ -122,6 +137,12 @@ bool parse_options(int argc, char** argv, Options& o, std::string& error) {
         error = "'nodes' must be positive";
         return false;
     }
+    if (o.walks > 0 && o.walkOut.empty()) {
+        error = "'walks' needs 'walkout <file>'";
+        return false;
+    }
+    o.walks = std::clamp(o.walks, 0, 64);
+    o.walkLength = std::clamp(o.walkLength, 1, 32);
     if (o.hardNodes == 0)
         o.hardNodes = o.softNodes * 20;
     o.hashMb = std::clamp(o.hashMb, TT_MIN_MB, TT_MAX_MB);
@@ -386,6 +407,106 @@ struct GameRecord {
 };
 
 // ---------------------------------------------------------------------------
+// Random walks
+// ---------------------------------------------------------------------------
+// A search score costs hundreds of nodes, and a network that has seen few
+// positions gains more from new positions than from deeper labels on the ones
+// it has. A walk leaves the game by one random legal move and goes on with
+// random quiet moves; every quiet position on it is recorded with the
+// network's static evaluation, which costs one evaluation.
+//
+// Each walk is a viriformat game of its own, starting at the game position.
+// Its first entry is that position, which the game file already holds with a
+// search score, so it carries a score no trainer keeps. Walks go to their own
+// file: whoever trains can take them or leave them.
+
+constexpr int kUnlabelled = 32000;
+
+bool quiet_move(int move) {
+    return !get_is_capture_move(move) && !get_promoted_piece(move) &&
+           !get_is_move_enpassant(move);
+}
+
+// Plays one walk from `pos` (the game position, at ply 0) and takes every move
+// back. `first` is the legal move that leaves the game. Returns the number of
+// evaluated positions added to `walk`; with none, `walk` is not worth writing.
+int random_walk(thrawn::Position* pos, int gamePly, int first, int length, Rng& rng,
+                GameRecord& walk) {
+    walk.begin(pos, gamePly);
+    walk.add(pos, first, kUnlabelled);
+
+    int moves[MAX_GENERATED_MOVES];
+    int quiet[MAX_GENERATED_MOVES];
+    int made = 0;
+    int evaluated = 0;
+    int next = first;
+
+    for (int step = 0; step < length; ++step) {
+        pos->ply++;
+        if (!make_move(pos, next, all_moves, pos->ply)) {
+            pos->ply--;
+            break;
+        }
+        ++made;
+
+        // A static evaluation is only asked for in quiet positions: not in
+        // check, and nothing to win by a capture or a promotion.
+        if (in_check(pos))
+            break;
+        const int count = legal_moves(pos, moves);
+        int quietCount = 0;
+        bool tactical = false;
+        for (int i = 0; i < count && !tactical; ++i) {
+            if (quiet_move(moves[i]))
+                quiet[quietCount++] = moves[i];
+            else if (get_promoted_piece(moves[i]) || see_value(pos, moves[i]) > 0)
+                tactical = true;
+        }
+        if (tactical || quietCount == 0)
+            break;
+
+        next = quiet[rng.below(static_cast<std::uint32_t>(quietCount))];
+        walk.add(pos, next, evaluate(pos));
+        ++evaluated;
+    }
+
+    for (; made > 0; --made) {
+        unmake_move(pos, pos->ply);
+        pos->ply--;
+    }
+    return evaluated;
+}
+
+// The walks of the game being played, held back until its result is known.
+struct WalkBuffer {
+    std::vector<std::uint8_t> bytes;
+    std::vector<std::size_t> starts;
+    std::uint64_t positions = 0;
+
+    void clear() {
+        bytes.clear();
+        starts.clear();
+        positions = 0;
+    }
+
+    void append(const GameRecord& walk, int evaluated) {
+        starts.push_back(bytes.size());
+        bytes.insert(bytes.end(), walk.bytes.begin(), walk.bytes.end());
+        bytes.insert(bytes.end(), 4, 0);
+        positions += static_cast<std::uint64_t>(evaluated);
+    }
+
+    bool write(std::FILE* file, std::uint8_t wdl) {
+        if (bytes.empty())
+            return true;
+        for (std::size_t start : starts)
+            bytes[start + kWdlOffset] = wdl;
+        return std::fwrite(bytes.data(), 1, bytes.size(), file) == bytes.size() &&
+               std::fflush(file) == 0;
+    }
+};
+
+// ---------------------------------------------------------------------------
 // Progress
 // ---------------------------------------------------------------------------
 
@@ -397,6 +518,7 @@ struct Stats {
     std::uint64_t draws = 0;
     std::uint64_t blackWins = 0;
     std::uint64_t nodes = 0;
+    std::uint64_t walkPositions = 0;
     std::int64_t start = 0;
 
     void count(std::uint8_t wdl, std::uint64_t gamePositions) {
@@ -414,7 +536,7 @@ struct Stats {
     void print(const char* tag) const {
         const double elapsed = seconds();
         std::printf("%s games %llu positions %llu discarded %llu  W/D/L %llu/%llu/%llu  "
-                    "%.0f pos/s  %.0f knps  %.0f s\n",
+                    "%.0f pos/s  %.0f knps  %.0f s",
                     tag,
                     static_cast<unsigned long long>(games),
                     static_cast<unsigned long long>(positions),
@@ -423,6 +545,9 @@ struct Stats {
                     static_cast<unsigned long long>(draws),
                     static_cast<unsigned long long>(blackWins),
                     positions / elapsed, nodes / elapsed / 1000.0, elapsed);
+        if (walkPositions != 0)
+            std::printf("  walk positions %llu", static_cast<unsigned long long>(walkPositions));
+        std::printf("\n");
         std::fflush(stdout);
     }
 };
@@ -495,10 +620,25 @@ int run_selfplay(const Options& o) {
         return 1;
     }
 
+    std::FILE* walkFile = nullptr;
+    if (o.walks > 0) {
+        walkFile = std::fopen(o.walkOut.c_str(), "ab");
+        if (walkFile == nullptr) {
+            std::fprintf(stderr, "datagen: cannot open '%s' for writing\n", o.walkOut.c_str());
+            std::fclose(file);
+            return 1;
+        }
+    }
+
     Rng rng(o.seed);
+    // The walks draw from a stream of their own, so the games of a seed are
+    // the same games with or without them.
+    Rng walkRng(o.seed ^ 0xA5A5A5A55A5A5A5AULL);
     auto scratch = std::make_unique<thrawn::Position>();
     GameState game{pos, {}, 0};
     GameRecord record;
+    GameRecord walk;
+    WalkBuffer walkBuffer;
     Stats stats;
     stats.start = get_time_ms();
     std::uint64_t gameIndex = 0;
@@ -519,6 +659,7 @@ int run_selfplay(const Options& o) {
         }
 
         record.begin(game.pos, game.ply);
+        walkBuffer.clear();
         std::uint8_t wdl = kWdlDraw;
         bool decided = false;
         bool discard = false;
@@ -529,7 +670,8 @@ int run_selfplay(const Options& o) {
         for (int played = 0; played < o.maxPlies; ++played) {
             const int stm = game.pos->colour_to_move;
 
-            if (legal_moves(game.pos, moves) == 0) {
+            const int legalCount = legal_moves(game.pos, moves);
+            if (legalCount == 0) {
                 if (in_check(game.pos))
                     wdl = stm == white ? kWdlBlackWin : kWdlWhiteWin;
                 decided = true;
@@ -553,6 +695,35 @@ int run_selfplay(const Options& o) {
             }
 
             record.add(game.pos, search.move, search.score);
+
+            if (o.walks > 0 && legalCount >= 2 && game.ply >= o.walkMinPly &&
+                std::abs(search.score) <= o.walkMaxScore) {
+                *scratch = *game.pos;
+                scratch->ply = 0;
+                // Each walk leaves by a different move, none by the game's own:
+                // the candidates are drawn without replacement from the front.
+                int candidates = legalCount;
+                for (int i = 0; i < candidates; ++i) {
+                    if (moves[i] == search.move) {
+                        std::swap(moves[i], moves[--candidates]);
+                        break;
+                    }
+                }
+                for (int i = 0; i < o.walks && candidates > 0; ++i) {
+                    const int pick = static_cast<int>(
+                        walkRng.below(static_cast<std::uint32_t>(candidates)));
+                    const int first = moves[pick];
+                    std::swap(moves[pick], moves[--candidates]);
+                    const int evaluated = random_walk(scratch.get(), game.ply, first,
+                                                      o.walkLength, walkRng, walk);
+                    if (evaluated > 0)
+                        walkBuffer.append(walk, evaluated);
+                    if (scratch->zobristKey != game.pos->zobristKey || scratch->ply != 0) {
+                        std::fprintf(stderr, "datagen: a walk did not return to the game\n");
+                        std::abort();
+                    }
+                }
+            }
 
             const int whiteScore = stm == white ? search.score : -search.score;
             const int sign = whiteScore > 0 ? 1 : -1;
@@ -598,17 +769,23 @@ int run_selfplay(const Options& o) {
         }
 
         const std::uint64_t gamePositions = record.positions;
-        if (!record.write(file, wdl)) {
+        if (!record.write(file, wdl) ||
+            (walkFile != nullptr && !walkBuffer.write(walkFile, wdl))) {
             std::fprintf(stderr, "datagen: write to '%s' failed\n", o.out.c_str());
             std::fclose(file);
+            if (walkFile != nullptr)
+                std::fclose(walkFile);
             return 1;
         }
         stats.count(wdl, gamePositions);
+        stats.walkPositions += walkBuffer.positions;
         if (stats.games % static_cast<std::uint64_t>(o.reportEvery) == 0)
             stats.print("datagen");
     }
 
     std::fclose(file);
+    if (walkFile != nullptr)
+        std::fclose(walkFile);
     stats.print("datagen done");
     return 0;
 }

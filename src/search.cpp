@@ -2150,6 +2150,10 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
 
 } // namespace
 
+int see_value(thrawn::Position* pos, int move) {
+    return static_exchange_eval(pos, move);
+}
+
 int quiescence(thrawn::Position* pos, ThreadData* td,
                int alpha, int beta)
 {
