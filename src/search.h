@@ -27,4 +27,9 @@ int isRepetition(thrawn::Position* pos);
 // Static exchange evaluation of `move` for the side making it, in piece values.
 int see_value(thrawn::Position* pos, int move);
 
+// Datagen: when set, called with every position whose static evaluation the
+// search has just computed, and that evaluation (side to move's view). It may
+// make and take back moves on `pos`, nothing else. Null in play.
+extern void (*static_eval_observer)(thrawn::Position* pos, int value);
+
 #endif // SEARCH_H

@@ -76,6 +76,12 @@ struct Options {
     int walkMaxScore = 600;
     int walkMinPly = 15;
 
+    // selfplay: tree samples, see "Tree samples" below. Every `treeRate`-th
+    // static evaluation of a search goes to `treeOut`, for the same game
+    // positions that get walks.
+    std::string treeOut;
+    int treeRate = 0;
+
     int reportEvery = 100;
 };
 
@@ -122,6 +128,8 @@ bool parse_options(int argc, char** argv, Options& o, std::string& error) {
         else if (key == "walklen") o.walkLength = i32();
         else if (key == "walkmaxscore") o.walkMaxScore = i32();
         else if (key == "walkminply") o.walkMinPly = i32();
+        else if (key == "treeout") o.treeOut = value;
+        else if (key == "treerate") o.treeRate = i32();
         else if (key == "report") o.reportEvery = i32();
         else {
             error = "unknown option '" + key + "'";
@@ -141,6 +149,11 @@ bool parse_options(int argc, char** argv, Options& o, std::string& error) {
         error = "'walks' needs 'walkout <file>'";
         return false;
     }
+    if (o.treeRate > 0 && o.treeOut.empty()) {
+        error = "'treerate' needs 'treeout <file>'";
+        return false;
+    }
+    o.treeRate = std::max(o.treeRate, 0);
     o.walks = std::clamp(o.walks, 0, 64);
     o.walkLength = std::clamp(o.walkLength, 1, 32);
     if (o.hardNodes == 0)
@@ -427,6 +440,25 @@ bool quiet_move(int move) {
            !get_is_move_enpassant(move);
 }
 
+// A static evaluation is only asked for in quiet positions: not in check, and
+// nothing to win by a capture or a promotion. Fills `quiet` with the legal
+// quiet moves of such a position and returns their number; -1 for a position
+// that is not quiet. Makes and takes back moves on `pos`.
+int quiet_moves(thrawn::Position* pos, int* quiet) {
+    if (in_check(pos))
+        return -1;
+    int moves[MAX_GENERATED_MOVES];
+    const int count = legal_moves(pos, moves);
+    int quietCount = 0;
+    for (int i = 0; i < count; ++i) {
+        if (quiet_move(moves[i]))
+            quiet[quietCount++] = moves[i];
+        else if (get_promoted_piece(moves[i]) || see_value(pos, moves[i]) > 0)
+            return -1;
+    }
+    return quietCount;
+}
+
 // Plays one walk from `pos` (the game position, at ply 0) and takes every move
 // back. `first` is the legal move that leaves the game. Returns the number of
 // evaluated positions added to `walk`; with none, `walk` is not worth writing.
@@ -435,7 +467,6 @@ int random_walk(thrawn::Position* pos, int gamePly, int first, int length, Rng& 
     walk.begin(pos, gamePly);
     walk.add(pos, first, kUnlabelled);
 
-    int moves[MAX_GENERATED_MOVES];
     int quiet[MAX_GENERATED_MOVES];
     int made = 0;
     int evaluated = 0;
@@ -449,20 +480,8 @@ int random_walk(thrawn::Position* pos, int gamePly, int first, int length, Rng& 
         }
         ++made;
 
-        // A static evaluation is only asked for in quiet positions: not in
-        // check, and nothing to win by a capture or a promotion.
-        if (in_check(pos))
-            break;
-        const int count = legal_moves(pos, moves);
-        int quietCount = 0;
-        bool tactical = false;
-        for (int i = 0; i < count && !tactical; ++i) {
-            if (quiet_move(moves[i]))
-                quiet[quietCount++] = moves[i];
-            else if (get_promoted_piece(moves[i]) || see_value(pos, moves[i]) > 0)
-                tactical = true;
-        }
-        if (tactical || quietCount == 0)
+        const int quietCount = quiet_moves(pos, quiet);
+        if (quietCount <= 0)
             break;
 
         next = quiet[rng.below(static_cast<std::uint32_t>(quietCount))];
@@ -507,6 +526,39 @@ struct WalkBuffer {
 };
 
 // ---------------------------------------------------------------------------
+// Tree samples
+// ---------------------------------------------------------------------------
+// The positions a search evaluates are the positions a network is asked about
+// in play, and the search has already paid for those evaluations. Every
+// `treeRate`-th one that is quiet is kept, as a viriformat game of one entry:
+// the position, a quiet move to satisfy the format, and the evaluation.
+
+struct TreeSampler {
+    int rate = 0;
+    std::uint64_t evaluations = 0;
+    int rootGamePly = 0;      // game ply of the position being searched
+    GameRecord record;
+    WalkBuffer search;        // samples of the search in progress
+};
+
+TreeSampler treeSampler;
+
+void observe_static_eval(thrawn::Position* pos, int value) {
+    TreeSampler& sampler = treeSampler;
+    if (++sampler.evaluations % static_cast<std::uint64_t>(sampler.rate) != 0)
+        return;
+    // The root is in the game file with its search score.
+    if (pos->ply == 0 || pos->ply >= MAX_DEPTH - 2)
+        return;
+    int quiet[MAX_GENERATED_MOVES];
+    if (quiet_moves(pos, quiet) <= 0)
+        return;
+    sampler.record.begin(pos, sampler.rootGamePly + pos->ply);
+    sampler.record.add(pos, quiet[0], value);
+    sampler.search.append(sampler.record, 1);
+}
+
+// ---------------------------------------------------------------------------
 // Progress
 // ---------------------------------------------------------------------------
 
@@ -519,6 +571,7 @@ struct Stats {
     std::uint64_t blackWins = 0;
     std::uint64_t nodes = 0;
     std::uint64_t walkPositions = 0;
+    std::uint64_t treePositions = 0;
     std::int64_t start = 0;
 
     void count(std::uint8_t wdl, std::uint64_t gamePositions) {
@@ -547,6 +600,8 @@ struct Stats {
                     positions / elapsed, nodes / elapsed / 1000.0, elapsed);
         if (walkPositions != 0)
             std::printf("  walk positions %llu", static_cast<unsigned long long>(walkPositions));
+        if (treePositions != 0)
+            std::printf("  tree positions %llu", static_cast<unsigned long long>(treePositions));
         std::printf("\n");
         std::fflush(stdout);
     }
@@ -630,6 +685,20 @@ int run_selfplay(const Options& o) {
         }
     }
 
+    std::FILE* treeFile = nullptr;
+    if (o.treeRate > 0) {
+        treeFile = std::fopen(o.treeOut.c_str(), "ab");
+        if (treeFile == nullptr) {
+            std::fprintf(stderr, "datagen: cannot open '%s' for writing\n", o.treeOut.c_str());
+            std::fclose(file);
+            if (walkFile != nullptr)
+                std::fclose(walkFile);
+            return 1;
+        }
+        treeSampler.rate = o.treeRate;
+    }
+    WalkBuffer treeBuffer;
+
     Rng rng(o.seed);
     // The walks draw from a stream of their own, so the games of a seed are
     // the same games with or without them.
@@ -660,6 +729,7 @@ int run_selfplay(const Options& o) {
 
         record.begin(game.pos, game.ply);
         walkBuffer.clear();
+        treeBuffer.clear();
         std::uint8_t wdl = kWdlDraw;
         bool decided = false;
         bool discard = false;
@@ -683,7 +753,13 @@ int run_selfplay(const Options& o) {
                 break;
             }
 
+            if (treeFile != nullptr) {
+                treeSampler.rootGamePly = game.ply;
+                treeSampler.search.clear();
+                static_eval_observer = observe_static_eval;
+            }
             const SearchOutcome search = run_search(game.pos, scratch.get(), o);
+            static_eval_observer = nullptr;
             stats.nodes += static_cast<std::uint64_t>(threadDatas[0].nodes);
             if (search.move == 0) {
                 discard = true;
@@ -696,8 +772,18 @@ int run_selfplay(const Options& o) {
 
             record.add(game.pos, search.move, search.score);
 
-            if (o.walks > 0 && legalCount >= 2 && game.ply >= o.walkMinPly &&
-                std::abs(search.score) <= o.walkMaxScore) {
+            const bool nearLevel = game.ply >= o.walkMinPly &&
+                                   std::abs(search.score) <= o.walkMaxScore;
+            if (treeFile != nullptr && nearLevel) {
+                treeBuffer.starts.reserve(treeBuffer.starts.size() + treeSampler.search.starts.size());
+                for (std::size_t start : treeSampler.search.starts)
+                    treeBuffer.starts.push_back(treeBuffer.bytes.size() + start);
+                treeBuffer.bytes.insert(treeBuffer.bytes.end(), treeSampler.search.bytes.begin(),
+                                        treeSampler.search.bytes.end());
+                treeBuffer.positions += treeSampler.search.positions;
+            }
+
+            if (o.walks > 0 && legalCount >= 2 && nearLevel) {
                 *scratch = *game.pos;
                 scratch->ply = 0;
                 // Each walk leaves by a different move, none by the game's own:
@@ -770,15 +856,19 @@ int run_selfplay(const Options& o) {
 
         const std::uint64_t gamePositions = record.positions;
         if (!record.write(file, wdl) ||
-            (walkFile != nullptr && !walkBuffer.write(walkFile, wdl))) {
+            (walkFile != nullptr && !walkBuffer.write(walkFile, wdl)) ||
+            (treeFile != nullptr && !treeBuffer.write(treeFile, wdl))) {
             std::fprintf(stderr, "datagen: write to '%s' failed\n", o.out.c_str());
             std::fclose(file);
             if (walkFile != nullptr)
                 std::fclose(walkFile);
+            if (treeFile != nullptr)
+                std::fclose(treeFile);
             return 1;
         }
         stats.count(wdl, gamePositions);
         stats.walkPositions += walkBuffer.positions;
+        stats.treePositions += treeBuffer.positions;
         if (stats.games % static_cast<std::uint64_t>(o.reportEvery) == 0)
             stats.print("datagen");
     }
@@ -786,6 +876,8 @@ int run_selfplay(const Options& o) {
     std::fclose(file);
     if (walkFile != nullptr)
         std::fclose(walkFile);
+    if (treeFile != nullptr)
+        std::fclose(treeFile);
     stats.print("datagen done");
     return 0;
 }
