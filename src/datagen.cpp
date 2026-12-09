@@ -87,7 +87,7 @@ struct Options {
 
 bool parse_options(int argc, char** argv, Options& o, std::string& error) {
     if (argc < 1) {
-        error = "missing mode (selfplay | rescore)";
+        error = "missing mode (selfplay | rescore | relabel)";
         return false;
     }
     o.mode = argv[0];
@@ -979,6 +979,155 @@ int run_rescore(const Options& o) {
     return 0;
 }
 
+// ---------------------------------------------------------------------------
+// Relabel: this engine's static evaluation for positions sampled elsewhere
+// ---------------------------------------------------------------------------
+// Input: a file of tree samples (viriformat games of one entry), typically
+// taken from the searches of another network. Each position keeps its move
+// and result and gets this engine's static evaluation as its score, so a
+// network can be taught about the positions its own searches wander into.
+
+// The FEN of a 32-byte PackedBoard.
+std::string unpack_fen(const std::uint8_t* packed) {
+    std::uint64_t occupancy = 0;
+    for (int i = 0; i < 8; ++i)
+        occupancy |= static_cast<std::uint64_t>(packed[i]) << (8 * i);
+
+    char board[64];
+    std::fill(board, board + 64, ' ');
+    std::string castling;
+    int index = 0;
+    bool rights[4] = {false, false, false, false};   // K Q k q
+    for (std::uint64_t bb = occupancy; bb; bb &= bb - 1, ++index) {
+        const int square = get_lsb_index(bb);   // a1 = 0
+        const int code = (packed[8 + index / 2] >> ((index % 2) * 4)) & 0xF;
+        const bool black = (code & 8) != 0;
+        int type = code & 7;
+        if (type == 6) {
+            type = 3;
+            if (square == 7) rights[0] = true;
+            else if (square == 0) rights[1] = true;
+            else if (square == 63) rights[2] = true;
+            else if (square == 56) rights[3] = true;
+        }
+        const char letter = "pnbrqk"[type];
+        board[square] = black ? letter : static_cast<char>(letter - 'a' + 'A');
+    }
+
+    std::string fen;
+    for (int rank = 7; rank >= 0; --rank) {
+        int empty = 0;
+        for (int file = 0; file < 8; ++file) {
+            const char piece = board[rank * 8 + file];
+            if (piece == ' ') {
+                ++empty;
+                continue;
+            }
+            if (empty) fen += static_cast<char>('0' + empty);
+            empty = 0;
+            fen += piece;
+        }
+        if (empty) fen += static_cast<char>('0' + empty);
+        if (rank) fen += '/';
+    }
+
+    fen += (packed[24] & 0x80) ? " b " : " w ";
+    for (int i = 0; i < 4; ++i)
+        if (rights[i]) castling += "KQkq"[i];
+    fen += castling.empty() ? "-" : castling;
+
+    const int ep = packed[24] & 0x7F;
+    if (ep < 64) {
+        fen += ' ';
+        fen += static_cast<char>('a' + ep % 8);
+        fen += static_cast<char>('1' + ep / 8);
+    } else {
+        fen += " -";
+    }
+    fen += ' ' + std::to_string(packed[25]);
+    fen += ' ' + std::to_string(packed[26] | (packed[27] << 8));
+    return fen;
+}
+
+int run_relabel(const Options& o) {
+    if (o.in.empty()) {
+        std::fprintf(stderr, "datagen: relabel needs 'in <samples.vf>'\n");
+        return 1;
+    }
+    std::FILE* input = std::fopen(o.in.c_str(), "rb");
+    if (input == nullptr) {
+        std::fprintf(stderr, "datagen: cannot open '%s'\n", o.in.c_str());
+        return 1;
+    }
+    std::FILE* file = std::fopen(o.out.c_str(), "ab");
+    if (file == nullptr) {
+        std::fprintf(stderr, "datagen: cannot open '%s' for writing\n", o.out.c_str());
+        std::fclose(input);
+        return 1;
+    }
+
+    const std::int64_t start = get_time_ms();
+    std::uint64_t written = 0;
+    std::uint64_t dropped = 0;
+    std::uint8_t game[40];
+    std::vector<std::uint8_t> out;
+    out.reserve(1 << 20);
+    bool ok = true;
+
+    // A game is a 32-byte board, 4-byte entries and a 4-byte zero terminator.
+    while (ok && std::fread(game, 1, 36, input) == 36) {
+        int entries = 1;
+        std::uint8_t entry[4];
+        bool terminated = false;
+        while (std::fread(entry, 1, 4, input) == 4) {
+            if ((entry[0] | entry[1] | entry[2] | entry[3]) == 0) {
+                terminated = true;
+                break;
+            }
+            ++entries;
+        }
+        if (!terminated)
+            break;   // truncated file
+        if (entries != 1) {
+            ++dropped;
+            continue;
+        }
+
+        parse_fen(pos, unpack_fen(game).c_str());
+        if (in_check(pos)) {
+            ++dropped;
+            continue;
+        }
+        const int stmScore = evaluate(pos);
+        const int whiteScore = pos->colour_to_move == white ? stmScore : -stmScore;
+        const auto packedScore = static_cast<std::uint16_t>(
+            static_cast<std::int16_t>(std::clamp(whiteScore, -32000, 32000)));
+        game[34] = static_cast<std::uint8_t>(packedScore & 0xFF);
+        game[35] = static_cast<std::uint8_t>(packedScore >> 8);
+        game[36] = game[37] = game[38] = game[39] = 0;
+        out.insert(out.end(), game, game + 40);
+        ++written;
+        if (out.size() >= (1 << 20)) {
+            ok = std::fwrite(out.data(), 1, out.size(), file) == out.size();
+            out.clear();
+        }
+    }
+    if (ok && !out.empty())
+        ok = std::fwrite(out.data(), 1, out.size(), file) == out.size();
+    std::fclose(input);
+    ok = std::fclose(file) == 0 && ok;
+    if (!ok) {
+        std::fprintf(stderr, "datagen: write to '%s' failed\n", o.out.c_str());
+        return 1;
+    }
+
+    const double seconds = std::max<std::int64_t>(1, get_time_ms() - start) / 1000.0;
+    std::printf("relabel done positions %llu dropped %llu  %.0f pos/s  %.0f s\n",
+                static_cast<unsigned long long>(written),
+                static_cast<unsigned long long>(dropped), written / seconds, seconds);
+    return 0;
+}
+
 } // namespace
 
 int datagen_main(int argc, char** argv) {
@@ -996,8 +1145,10 @@ int datagen_main(int argc, char** argv) {
         return run_selfplay(options);
     if (options.mode == "rescore")
         return run_rescore(options);
+    if (options.mode == "relabel")
+        return run_relabel(options);
 
-    std::fprintf(stderr, "datagen: unknown mode '%s' (selfplay | rescore)\n",
+    std::fprintf(stderr, "datagen: unknown mode '%s' (selfplay | rescore | relabel)\n",
                  options.mode.c_str());
     return 1;
 }
