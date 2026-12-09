@@ -30,12 +30,9 @@
 // loads (see nnue_init).
 extern "C" const unsigned char g_embedded_nnue_data[];
 extern "C" const unsigned char g_embedded_nnue_end[];
-
-// Display name of the embedded network, injected by the Makefile from
-// NNUE_FILE's basename. Defaulted so the file still compiles standalone.
-#ifndef NNUE_EMBED_NAME
-#define NNUE_EMBED_NAME "embedded"
-#endif
+// Display name of the embedded network (NNUE_FILE's basename), stored in the
+// same object as the weights.
+extern "C" const char g_embedded_nnue_name[];
 
 namespace {
 
@@ -377,7 +374,7 @@ std::unique_ptr<Network> load_embedded_network(std::string& error) {
     }
     if (!parse_network(data, size, *net, error))
         return nullptr;
-    net->source = NNUE_EMBED_NAME;
+    net->source = g_embedded_nnue_name;
     return net;
 }
 
