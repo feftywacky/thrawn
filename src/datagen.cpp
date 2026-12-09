@@ -82,6 +82,11 @@ struct Options {
     std::string treeOut;
     int treeRate = 0;
 
+    // selfplay: PV lines, see "PV lines" below, for every `pvEvery`-th of the
+    // game positions that get walks.
+    std::string pvOut;
+    int pvEvery = 0;
+
     int reportEvery = 100;
 };
 
@@ -130,6 +135,8 @@ bool parse_options(int argc, char** argv, Options& o, std::string& error) {
         else if (key == "walkminply") o.walkMinPly = i32();
         else if (key == "treeout") o.treeOut = value;
         else if (key == "treerate") o.treeRate = i32();
+        else if (key == "pvout") o.pvOut = value;
+        else if (key == "pvevery") o.pvEvery = i32();
         else if (key == "report") o.reportEvery = i32();
         else {
             error = "unknown option '" + key + "'";
@@ -154,6 +161,11 @@ bool parse_options(int argc, char** argv, Options& o, std::string& error) {
         return false;
     }
     o.treeRate = std::max(o.treeRate, 0);
+    if (o.pvEvery > 0 && o.pvOut.empty()) {
+        error = "'pvevery' needs 'pvout <file>'";
+        return false;
+    }
+    o.pvEvery = std::max(o.pvEvery, 0);
     o.walks = std::clamp(o.walks, 0, 64);
     o.walkLength = std::clamp(o.walkLength, 1, 32);
     if (o.hardNodes == 0)
@@ -496,6 +508,61 @@ int random_walk(thrawn::Position* pos, int gamePly, int first, int length, Rng& 
     return evaluated;
 }
 
+// ---------------------------------------------------------------------------
+// PV lines
+// ---------------------------------------------------------------------------
+// The principal variation of a search is the play it expects: positions as
+// sensible as the game's own, most of which the game never reaches. A PV line
+// is a viriformat game from the searched position along the PV. Every
+// position after the first carries its static evaluation; positions in check
+// carry the unlabelled score, and those whose PV move is a capture are left to
+// the trainer's filter, exactly like game positions.
+
+constexpr int kMaxPvLine = 16;
+
+// Plays the line on `pos` (the game position, at ply 0) and takes it back.
+// Returns the number of evaluated positions added to `line`.
+int pv_line(thrawn::Position* pos, int gamePly, const int* pv, int pvLength, GameRecord& line) {
+    line.begin(pos, gamePly);
+
+    int moves[MAX_GENERATED_MOVES];
+    int made = 0;
+    int evaluated = 0;
+    for (int i = 0; i < pvLength && i < kMaxPvLine; ++i) {
+        // A PV can end in moves of an iteration that was cut short.
+        const int count = legal_moves(pos, moves);
+        if (std::find(moves, moves + count, pv[i]) == moves + count)
+            break;
+        if (i == 0 || in_check(pos)) {
+            line.add(pos, pv[i], kUnlabelled);
+        } else {
+            line.add(pos, pv[i], evaluate(pos));
+            ++evaluated;
+        }
+        pos->ply++;
+        if (!make_move(pos, pv[i], all_moves, pos->ply)) {
+            std::fprintf(stderr, "datagen: a legal PV move could not be made\n");
+            std::abort();
+        }
+        ++made;
+    }
+
+    // The end of the line, with a quiet move to carry it.
+    if (made > 0) {
+        int quiet[MAX_GENERATED_MOVES];
+        if (quiet_moves(pos, quiet) > 0) {
+            line.add(pos, quiet[0], evaluate(pos));
+            ++evaluated;
+        }
+    }
+
+    for (; made > 0; --made) {
+        unmake_move(pos, pos->ply);
+        pos->ply--;
+    }
+    return evaluated;
+}
+
 // The walks of the game being played, held back until its result is known.
 struct WalkBuffer {
     std::vector<std::uint8_t> bytes;
@@ -572,6 +639,7 @@ struct Stats {
     std::uint64_t nodes = 0;
     std::uint64_t walkPositions = 0;
     std::uint64_t treePositions = 0;
+    std::uint64_t pvPositions = 0;
     std::int64_t start = 0;
 
     void count(std::uint8_t wdl, std::uint64_t gamePositions) {
@@ -602,6 +670,8 @@ struct Stats {
             std::printf("  walk positions %llu", static_cast<unsigned long long>(walkPositions));
         if (treePositions != 0)
             std::printf("  tree positions %llu", static_cast<unsigned long long>(treePositions));
+        if (pvPositions != 0)
+            std::printf("  pv positions %llu", static_cast<unsigned long long>(pvPositions));
         std::printf("\n");
         std::fflush(stdout);
     }
@@ -699,6 +769,22 @@ int run_selfplay(const Options& o) {
     }
     WalkBuffer treeBuffer;
 
+    std::FILE* pvFile = nullptr;
+    if (o.pvEvery > 0) {
+        pvFile = std::fopen(o.pvOut.c_str(), "ab");
+        if (pvFile == nullptr) {
+            std::fprintf(stderr, "datagen: cannot open '%s' for writing\n", o.pvOut.c_str());
+            std::fclose(file);
+            if (walkFile != nullptr)
+                std::fclose(walkFile);
+            if (treeFile != nullptr)
+                std::fclose(treeFile);
+            return 1;
+        }
+    }
+    WalkBuffer pvBuffer;
+    std::uint64_t pvCandidates = 0;
+
     Rng rng(o.seed);
     // The walks draw from a stream of their own, so the games of a seed are
     // the same games with or without them.
@@ -730,6 +816,7 @@ int run_selfplay(const Options& o) {
         record.begin(game.pos, game.ply);
         walkBuffer.clear();
         treeBuffer.clear();
+        pvBuffer.clear();
         std::uint8_t wdl = kWdlDraw;
         bool decided = false;
         bool discard = false;
@@ -783,9 +870,26 @@ int run_selfplay(const Options& o) {
                 treeBuffer.positions += treeSampler.search.positions;
             }
 
-            if (o.walks > 0 && legalCount >= 2 && nearLevel) {
+            const bool wantPv = pvFile != nullptr && nearLevel &&
+                                pvCandidates++ % static_cast<std::uint64_t>(o.pvEvery) == 0;
+            const bool wantWalks = o.walks > 0 && legalCount >= 2 && nearLevel;
+            if (wantPv || wantWalks) {
                 *scratch = *game.pos;
                 scratch->ply = 0;
+            }
+            if (wantPv) {
+                const ThreadData& td = threadDatas[0];
+                const int evaluated = pv_line(scratch.get(), game.ply, td.pv_table[0].data(),
+                                              td.pv_length[0], walk);
+                if (evaluated > 0)
+                    pvBuffer.append(walk, evaluated);
+                if (scratch->zobristKey != game.pos->zobristKey || scratch->ply != 0) {
+                    std::fprintf(stderr, "datagen: a PV line did not return to the game\n");
+                    std::abort();
+                }
+            }
+
+            if (wantWalks) {
                 // Each walk leaves by a different move, none by the game's own:
                 // the candidates are drawn without replacement from the front.
                 int candidates = legalCount;
@@ -857,18 +961,22 @@ int run_selfplay(const Options& o) {
         const std::uint64_t gamePositions = record.positions;
         if (!record.write(file, wdl) ||
             (walkFile != nullptr && !walkBuffer.write(walkFile, wdl)) ||
-            (treeFile != nullptr && !treeBuffer.write(treeFile, wdl))) {
+            (treeFile != nullptr && !treeBuffer.write(treeFile, wdl)) ||
+            (pvFile != nullptr && !pvBuffer.write(pvFile, wdl))) {
             std::fprintf(stderr, "datagen: write to '%s' failed\n", o.out.c_str());
             std::fclose(file);
             if (walkFile != nullptr)
                 std::fclose(walkFile);
             if (treeFile != nullptr)
                 std::fclose(treeFile);
+            if (pvFile != nullptr)
+                std::fclose(pvFile);
             return 1;
         }
         stats.count(wdl, gamePositions);
         stats.walkPositions += walkBuffer.positions;
         stats.treePositions += treeBuffer.positions;
+        stats.pvPositions += pvBuffer.positions;
         if (stats.games % static_cast<std::uint64_t>(o.reportEvery) == 0)
             stats.print("datagen");
     }
@@ -878,6 +986,8 @@ int run_selfplay(const Options& o) {
         std::fclose(walkFile);
     if (treeFile != nullptr)
         std::fclose(treeFile);
+    if (pvFile != nullptr)
+        std::fclose(pvFile);
     stats.print("datagen done");
     return 0;
 }
@@ -982,10 +1092,10 @@ int run_rescore(const Options& o) {
 // ---------------------------------------------------------------------------
 // Relabel: this engine's static evaluation for positions sampled elsewhere
 // ---------------------------------------------------------------------------
-// Input: a file of tree samples (viriformat games of one entry), typically
-// taken from the searches of another network. Each position keeps its move
-// and result and gets this engine's static evaluation as its score, so a
-// network can be taught about the positions its own searches wander into.
+// Input: a file of tree samples or PV lines, typically taken from the searches
+// of another network. Every labelled position keeps its move and result and
+// gets this engine's static evaluation as its score, so a network can be
+// taught about the positions its own searches wander into.
 
 // The FEN of a 32-byte PackedBoard.
 std::string unpack_fen(const std::uint8_t* packed) {
@@ -1068,15 +1178,19 @@ int run_relabel(const Options& o) {
 
     const std::int64_t start = get_time_ms();
     std::uint64_t written = 0;
-    std::uint64_t dropped = 0;
-    std::uint8_t game[40];
+    std::uint64_t games = 0;
+    std::uint64_t cut = 0;
+    std::uint8_t header[32];
+    std::vector<std::uint8_t> entries;
     std::vector<std::uint8_t> out;
     out.reserve(1 << 20);
+    int moves[MAX_GENERATED_MOVES];
     bool ok = true;
 
-    // A game is a 32-byte board, 4-byte entries and a 4-byte zero terminator.
-    while (ok && std::fread(game, 1, 36, input) == 36) {
-        int entries = 1;
+    // A game is a 32-byte board, 4-byte entries (move, score) and a 4-byte
+    // zero terminator.
+    while (ok && std::fread(header, 1, 32, input) == 32) {
+        entries.clear();
         std::uint8_t entry[4];
         bool terminated = false;
         while (std::fread(entry, 1, 4, input) == 4) {
@@ -1084,29 +1198,60 @@ int run_relabel(const Options& o) {
                 terminated = true;
                 break;
             }
-            ++entries;
+            entries.insert(entries.end(), entry, entry + 4);
         }
         if (!terminated)
             break;   // truncated file
-        if (entries != 1) {
-            ++dropped;
-            continue;
-        }
 
-        parse_fen(pos, unpack_fen(game).c_str());
-        if (in_check(pos)) {
-            ++dropped;
+        parse_fen(pos, unpack_fen(header).c_str());
+        const std::size_t gameStart = out.size();
+        out.insert(out.end(), header, header + 32);
+        std::size_t kept = 0;
+        for (std::size_t i = 0; i + 4 <= entries.size(); i += 4) {
+            const std::uint16_t packedMove =
+                static_cast<std::uint16_t>(entries[i] | (entries[i + 1] << 8));
+            const int oldScore = static_cast<std::int16_t>(
+                static_cast<std::uint16_t>(entries[i + 2] | (entries[i + 3] << 8)));
+
+            const int count = legal_moves(pos, moves);
+            int move = 0;
+            for (int m = 0; m < count; ++m) {
+                if (to_viri_move(moves[m]) == packedMove) {
+                    move = moves[m];
+                    break;
+                }
+            }
+            if (move == 0) {
+                ++cut;   // not a move of this position: keep what came before
+                break;
+            }
+
+            // An entry marked as carrying no label stays that way, and a
+            // position in check has no static evaluation to give.
+            int whiteScore = oldScore;
+            if (std::abs(oldScore) < kUnlabelled) {
+                if (in_check(pos)) {
+                    whiteScore = kUnlabelled;
+                } else {
+                    const int stmScore = evaluate(pos);
+                    whiteScore = pos->colour_to_move == white ? stmScore : -stmScore;
+                    ++written;
+                }
+            }
+            put_u16(out, packedMove);
+            put_u16(out, static_cast<std::uint16_t>(
+                             static_cast<std::int16_t>(std::clamp(whiteScore, -32000, 32000))));
+            ++kept;
+
+            if (i + 8 <= entries.size())
+                make_root_move(pos, move, all_moves);
+        }
+        if (kept == 0) {
+            out.resize(gameStart);
             continue;
         }
-        const int stmScore = evaluate(pos);
-        const int whiteScore = pos->colour_to_move == white ? stmScore : -stmScore;
-        const auto packedScore = static_cast<std::uint16_t>(
-            static_cast<std::int16_t>(std::clamp(whiteScore, -32000, 32000)));
-        game[34] = static_cast<std::uint8_t>(packedScore & 0xFF);
-        game[35] = static_cast<std::uint8_t>(packedScore >> 8);
-        game[36] = game[37] = game[38] = game[39] = 0;
-        out.insert(out.end(), game, game + 40);
-        ++written;
+        out.insert(out.end(), 4, 0);
+        ++games;
         if (out.size() >= (1 << 20)) {
             ok = std::fwrite(out.data(), 1, out.size(), file) == out.size();
             out.clear();
@@ -1122,9 +1267,9 @@ int run_relabel(const Options& o) {
     }
 
     const double seconds = std::max<std::int64_t>(1, get_time_ms() - start) / 1000.0;
-    std::printf("relabel done positions %llu dropped %llu  %.0f pos/s  %.0f s\n",
-                static_cast<unsigned long long>(written),
-                static_cast<unsigned long long>(dropped), written / seconds, seconds);
+    std::printf("relabel done games %llu positions %llu cut short %llu  %.0f pos/s  %.0f s\n",
+                static_cast<unsigned long long>(games), static_cast<unsigned long long>(written),
+                static_cast<unsigned long long>(cut), written / seconds, seconds);
     return 0;
 }
 
