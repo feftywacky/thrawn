@@ -131,13 +131,17 @@ bool parse_options(int argc, char** argv, Options& o, std::string& error) {
 }
 
 // ---------------------------------------------------------------------------
-// Random numbers (splitmix64: tiny, and every seed gives an unrelated stream)
+// Random numbers (splitmix64)
 // ---------------------------------------------------------------------------
 
 struct Rng {
     std::uint64_t state;
 
-    explicit Rng(std::uint64_t seed) : state(seed * 0x9E3779B97F4A7C15ULL + 0xD1B54A32D192ED03ULL) {}
+    // The seed goes through the output mixer before it becomes the state. The
+    // generator steps its state by a constant, so a state that is linear in
+    // the seed makes seed s + 1 the stream of seed s one draw later: runs with
+    // neighbouring seeds then fall into step and play the same games.
+    explicit Rng(std::uint64_t seed) : state(seed) { state = next(); }
 
     std::uint64_t next() {
         std::uint64_t z = (state += 0x9E3779B97F4A7C15ULL);
