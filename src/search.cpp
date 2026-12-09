@@ -16,6 +16,7 @@
 #include <type_traits>
 
 std::atomic<uint64_t> total_nodes(0);
+void (*static_eval_observer)(thrawn::Position* pos, int value) = nullptr;
 
 namespace {
 
@@ -137,6 +138,8 @@ int evaluate_static(thrawn::Position* pos, int cachedStaticEval, bool ttHit) {
     }
 
     const int value = evaluate(pos);
+    if (static_eval_observer != nullptr)
+        static_eval_observer(pos, value);
     // Without a TT entry for this position there is nothing to attach the eval
     // to, so skip the cluster walk; the node's own store carries it instead.
     if (ttHit)
