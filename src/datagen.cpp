@@ -1,0 +1,730 @@
+#include "datagen.h"
+
+#include "bitboard.h"
+#include "bitboard_helpers.h"
+#include "constants.h"
+#include "fen.h"
+#include "globals.h"
+#include "move_generator.h"
+#include "move_helpers.h"
+#include "position.h"
+#include "search.h"
+#include "threading.h"
+#include "timeman.h"
+#include "transposition_table.h"
+#include "uci.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <iostream>
+#include <memory>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace {
+
+// ---------------------------------------------------------------------------
+// Options
+// ---------------------------------------------------------------------------
+
+struct Options {
+    std::string mode;
+    std::string out;
+    std::string in;
+    std::string book;
+
+    std::uint64_t games = 0;       // stop after this many written games (0 = no limit)
+    std::uint64_t positions = 0;   // stop after this many written positions (0 = no limit)
+    std::uint64_t seconds = 0;     // stop after this much wall time (0 = no limit)
+    std::uint64_t softNodes = 5000;
+    std::uint64_t hardNodes = 0;   // 0 = 20 x softNodes
+    std::uint64_t seed = 1;
+    int hashMb = 16;
+
+    // Openings. Startpos games play `randomPlies` (+1 for every other game, so
+    // both colours get the first searched move) uniformly random legal moves;
+    // book games start from a book position and play `bookRandomPlies`.
+    int randomPlies = 8;
+    int bookRandomPlies = 2;
+    int bookPercent = 50;
+    // An opening whose first search is further from level than this is dropped.
+    int maxOpeningScore = 300;
+
+    // Adjudication, in engine centipawns.
+    int winAdjScore = 3000;
+    int winAdjPlies = 4;
+    int drawAdjScore = 10;
+    int drawAdjPlies = 16;
+    int drawAdjMinPly = 80;
+    int maxPlies = 400;
+
+    // rescore: plies at the start of each game to replay without recording.
+    int skipPlies = 12;
+
+    int reportEvery = 100;
+};
+
+bool parse_options(int argc, char** argv, Options& o, std::string& error) {
+    if (argc < 1) {
+        error = "missing mode (selfplay | rescore)";
+        return false;
+    }
+    o.mode = argv[0];
+
+    for (int i = 1; i < argc; i += 2) {
+        const std::string key = argv[i];
+        if (i + 1 >= argc) {
+            error = "option '" + key + "' needs a value";
+            return false;
+        }
+        const char* value = argv[i + 1];
+        const auto u64 = [&] { return static_cast<std::uint64_t>(std::strtoull(value, nullptr, 10)); };
+        const auto i32 = [&] { return std::atoi(value); };
+
+        if (key == "out") o.out = value;
+        else if (key == "in") o.in = value;
+        else if (key == "book") o.book = value;
+        else if (key == "games") o.games = u64();
+        else if (key == "positions") o.positions = u64();
+        else if (key == "seconds") o.seconds = u64();
+        else if (key == "nodes") o.softNodes = u64();
+        else if (key == "hardnodes") o.hardNodes = u64();
+        else if (key == "seed") o.seed = u64();
+        else if (key == "hash") o.hashMb = i32();
+        else if (key == "randomplies") o.randomPlies = i32();
+        else if (key == "bookrandomplies") o.bookRandomPlies = i32();
+        else if (key == "bookpercent") o.bookPercent = i32();
+        else if (key == "maxopen") o.maxOpeningScore = i32();
+        else if (key == "winadjscore") o.winAdjScore = i32();
+        else if (key == "winadjplies") o.winAdjPlies = i32();
+        else if (key == "drawadjscore") o.drawAdjScore = i32();
+        else if (key == "drawadjplies") o.drawAdjPlies = i32();
+        else if (key == "drawadjminply") o.drawAdjMinPly = i32();
+        else if (key == "maxplies") o.maxPlies = i32();
+        else if (key == "skipplies") o.skipPlies = i32();
+        else if (key == "report") o.reportEvery = i32();
+        else {
+            error = "unknown option '" + key + "'";
+            return false;
+        }
+    }
+
+    if (o.out.empty()) {
+        error = "missing 'out <file>'";
+        return false;
+    }
+    if (o.softNodes == 0) {
+        error = "'nodes' must be positive";
+        return false;
+    }
+    if (o.hardNodes == 0)
+        o.hardNodes = o.softNodes * 20;
+    o.hashMb = std::clamp(o.hashMb, TT_MIN_MB, TT_MAX_MB);
+    o.maxPlies = std::clamp(o.maxPlies, 1, 500);
+    o.reportEvery = std::max(1, o.reportEvery);
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Random numbers (splitmix64: tiny, and every seed gives an unrelated stream)
+// ---------------------------------------------------------------------------
+
+struct Rng {
+    std::uint64_t state;
+
+    explicit Rng(std::uint64_t seed) : state(seed * 0x9E3779B97F4A7C15ULL + 0xD1B54A32D192ED03ULL) {}
+
+    std::uint64_t next() {
+        std::uint64_t z = (state += 0x9E3779B97F4A7C15ULL);
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+        return z ^ (z >> 31);
+    }
+
+    // Uniform in [0, n). The modulo bias is below 2^-32 for the small n used here.
+    std::uint32_t below(std::uint32_t n) {
+        return static_cast<std::uint32_t>((next() >> 32) % n);
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Position helpers
+// ---------------------------------------------------------------------------
+
+bool in_check(const thrawn::Position* pos) {
+    const int side = pos->colour_to_move;
+    const uint64_t king = pos->piece_bitboards[side == white ? K : k];
+    return king != 0 && is_square_under_attack(pos, get_lsb_index(king), side ^ 1);
+}
+
+int legal_moves(thrawn::Position* pos, int* out) {
+    MoveList moves;
+    generate_moves(pos, all_moves, moves);
+
+    int count = 0;
+    for (int move : moves) {
+        pos->ply++;
+        if (make_move_for_perft(pos, move, pos->ply)) {
+            out[count++] = move;
+            unmake_move(pos, pos->ply);
+        }
+        pos->ply--;
+    }
+    return count;
+}
+
+// Lone kings, or a single minor piece against a lone king.
+bool insufficient_material(const thrawn::Position* pos) {
+    const auto& bb = pos->piece_bitboards;
+    if (bb[P] | bb[p] | bb[R] | bb[r] | bb[Q] | bb[q])
+        return false;
+    return count_bits(bb[N] | bb[B] | bb[n] | bb[b]) <= 1;
+}
+
+// A game in progress: the position plus what the 50-move/repetition rules and
+// the viriformat header need that Position does not track itself.
+struct GameState {
+    thrawn::Position* pos;
+    std::vector<std::uint64_t> keys;   // positions since the last irreversible move
+    int ply = 0;                       // plies from the start of the game (startpos = 0)
+
+    void reset_keys() {
+        keys.clear();
+        keys.push_back(pos->zobristKey);
+    }
+
+    // Same bookkeeping as uci_parse_position, so the search sees the game
+    // history exactly as it does in a real game.
+    void play(int move) {
+        pos->repetition_index++;
+        pos->repetition_table[pos->repetition_index] = pos->zobristKey;
+        make_root_move(pos, move, all_moves);
+        if (pos->fifty_move == 0) {
+            pos->repetition_index = 0;
+            pos->repetition_table[0] = pos->zobristKey;
+            keys.clear();
+        }
+        keys.push_back(pos->zobristKey);
+        ++ply;
+    }
+
+    bool threefold() const {
+        int seen = 0;
+        for (std::uint64_t key : keys)
+            seen += key == pos->zobristKey;
+        return seen >= 3;
+    }
+};
+
+// Plies from the start of the game implied by a FEN's fullmove field.
+int fen_start_ply(const std::string& fen) {
+    std::istringstream stream(fen);
+    std::string board, stm, castling, ep;
+    int halfmove = 0;
+    int fullmove = 1;
+    stream >> board >> stm >> castling >> ep >> halfmove >> fullmove;
+    fullmove = std::max(1, fullmove);
+    return (fullmove - 1) * 2 + (stm == "b" ? 1 : 0);
+}
+
+// ---------------------------------------------------------------------------
+// Search
+// ---------------------------------------------------------------------------
+
+struct SearchOutcome {
+    int move = 0;
+    int score = 0;   // side to move's view, engine centipawns
+    int depth = 0;
+};
+
+// One node-limited search of `game`, on a scratch copy so an aborted search
+// cannot leave the game position mid-line. Runs the engine's ordinary
+// iterative deepening on the main thread slot.
+SearchOutcome run_search(const thrawn::Position* game, thrawn::Position* scratch,
+                         const Options& options) {
+    *scratch = *game;
+    scratch->ply = 0;
+
+    total_nodes.store(0, std::memory_order_relaxed);
+    stopped.store(0, std::memory_order_relaxed);
+    main_completed_depth.store(0, std::memory_order_relaxed);
+    timeMan.clear();
+    timeMan.start = get_time_ms();
+    tt->incrementAge();
+    threadDatas[0].resetThreadData();
+
+    search_soft_nodes = options.softNodes;
+    search_hard_nodes = options.hardNodes;
+    smp_worker_thread_func(scratch, 0, MAX_DEPTH);
+    stopped.store(0, std::memory_order_relaxed);
+
+    const ThreadData& td = threadDatas[0];
+    SearchOutcome outcome;
+    outcome.depth = td.final_depth;
+    outcome.score = td.final_score;
+    outcome.move = td.pv_length[0] > 0 ? td.pv_table[0][0] : 0;
+    return outcome;
+}
+
+void new_game() {
+    tt->reset();
+    threadDatas[0].clearHistory();
+    previous_root_score = TM_SCORE_UNKNOWN;
+}
+
+// ---------------------------------------------------------------------------
+// viriformat
+// ---------------------------------------------------------------------------
+// Squares are a1 = 0 .. h8 = 63 there and a8 = 0 .. h1 = 63 here: sq ^ 56.
+
+constexpr std::uint8_t kWdlBlackWin = 0;
+constexpr std::uint8_t kWdlDraw = 1;
+constexpr std::uint8_t kWdlWhiteWin = 2;
+constexpr int kWdlOffset = 30;
+
+void put_u16(std::vector<std::uint8_t>& out, std::uint16_t value) {
+    out.push_back(static_cast<std::uint8_t>(value & 0xFF));
+    out.push_back(static_cast<std::uint8_t>(value >> 8));
+}
+
+// The 32-byte marlinformat PackedBoard: occupancy u64, 32 piece nibbles in
+// ascending square order, stm|ep, halfmove clock, fullmove u16, eval i16, wdl,
+// extra. Rooks that still carry a castling right use piece code 6.
+void pack_board(const thrawn::Position* pos, int gamePly, std::vector<std::uint8_t>& out) {
+    std::uint8_t code[64];
+    std::uint64_t occupancy = 0;
+
+    for (int piece = P; piece <= k; ++piece) {
+        const std::uint8_t colour = piece >= p ? 8 : 0;
+        for (uint64_t bb = pos->piece_bitboards[piece]; bb; bb &= bb - 1) {
+            const int square = get_lsb_index(bb) ^ 56;
+            occupancy |= 1ULL << square;
+            code[square] = static_cast<std::uint8_t>(piece % 6) | colour;
+        }
+    }
+
+    constexpr std::uint8_t unmovedRook = 6;
+    if (pos->castle_rights & wks) code[h1 ^ 56] = unmovedRook;
+    if (pos->castle_rights & wqs) code[a1 ^ 56] = unmovedRook;
+    if (pos->castle_rights & bks) code[h8 ^ 56] = unmovedRook | 8;
+    if (pos->castle_rights & bqs) code[a8 ^ 56] = unmovedRook | 8;
+
+    for (int i = 0; i < 8; ++i)
+        out.push_back(static_cast<std::uint8_t>(occupancy >> (8 * i)));
+
+    std::uint8_t nibbles[16] = {};
+    int index = 0;
+    for (std::uint64_t bb = occupancy; bb; bb &= bb - 1) {
+        const int square = get_lsb_index(bb);
+        nibbles[index / 2] |= static_cast<std::uint8_t>(code[square] << ((index % 2) * 4));
+        ++index;
+    }
+    out.insert(out.end(), nibbles, nibbles + 16);
+
+    const int ep = pos->enpassant == null_sq ? 64 : (pos->enpassant ^ 56);
+    out.push_back(static_cast<std::uint8_t>((pos->colour_to_move << 7) | ep));
+    out.push_back(static_cast<std::uint8_t>(std::min(pos->fifty_move, 255)));
+    put_u16(out, static_cast<std::uint16_t>(gamePly / 2 + 1));
+    put_u16(out, 0);            // eval: unused in the game header
+    out.push_back(kWdlDraw);    // wdl: patched once the game is decided
+    out.push_back(0);           // extra
+}
+
+// from | to << 6 | promo << 12 | flag << 14. Castling is king-takes-own-rook.
+std::uint16_t to_viri_move(int move) {
+    const int from = get_move_source(move) ^ 56;
+    int to = get_move_target(move) ^ 56;
+    std::uint16_t flags = 0;
+
+    if (get_is_move_castling(move)) {
+        to = to > from ? (from | 7) : (from & ~7);
+        flags = 0x8000;
+    } else if (get_is_move_enpassant(move)) {
+        flags = 0x4000;
+    } else if (get_promoted_piece(move)) {
+        const int type = get_promoted_piece(move) % 6;   // N=1 B=2 R=3 Q=4
+        flags = static_cast<std::uint16_t>(0xC000 | ((type - 1) << 12));
+    }
+
+    return static_cast<std::uint16_t>(from | (to << 6) | flags);
+}
+
+struct GameRecord {
+    std::vector<std::uint8_t> bytes;
+    std::uint64_t positions = 0;
+
+    void begin(const thrawn::Position* pos, int gamePly) {
+        bytes.clear();
+        positions = 0;
+        pack_board(pos, gamePly, bytes);
+    }
+
+    void add(const thrawn::Position* pos, int move, int scoreStm) {
+        const int whiteScore = pos->colour_to_move == white ? scoreStm : -scoreStm;
+        put_u16(bytes, to_viri_move(move));
+        put_u16(bytes, static_cast<std::uint16_t>(
+                           static_cast<std::int16_t>(std::clamp(whiteScore, -32000, 32000))));
+        ++positions;
+    }
+
+    bool write(std::FILE* file, std::uint8_t wdl) {
+        bytes[kWdlOffset] = wdl;
+        bytes.insert(bytes.end(), 4, 0);
+        const bool ok = std::fwrite(bytes.data(), 1, bytes.size(), file) == bytes.size() &&
+                        std::fflush(file) == 0;
+        return ok;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Progress
+// ---------------------------------------------------------------------------
+
+struct Stats {
+    std::uint64_t games = 0;
+    std::uint64_t positions = 0;
+    std::uint64_t discarded = 0;
+    std::uint64_t whiteWins = 0;
+    std::uint64_t draws = 0;
+    std::uint64_t blackWins = 0;
+    std::uint64_t nodes = 0;
+    std::int64_t start = 0;
+
+    void count(std::uint8_t wdl, std::uint64_t gamePositions) {
+        ++games;
+        positions += gamePositions;
+        whiteWins += wdl == kWdlWhiteWin;
+        draws += wdl == kWdlDraw;
+        blackWins += wdl == kWdlBlackWin;
+    }
+
+    double seconds() const {
+        return std::max<std::int64_t>(1, get_time_ms() - start) / 1000.0;
+    }
+
+    void print(const char* tag) const {
+        const double elapsed = seconds();
+        std::printf("%s games %llu positions %llu discarded %llu  W/D/L %llu/%llu/%llu  "
+                    "%.0f pos/s  %.0f knps  %.0f s\n",
+                    tag,
+                    static_cast<unsigned long long>(games),
+                    static_cast<unsigned long long>(positions),
+                    static_cast<unsigned long long>(discarded),
+                    static_cast<unsigned long long>(whiteWins),
+                    static_cast<unsigned long long>(draws),
+                    static_cast<unsigned long long>(blackWins),
+                    positions / elapsed, nodes / elapsed / 1000.0, elapsed);
+        std::fflush(stdout);
+    }
+};
+
+bool limit_reached(const Options& o, const Stats& s) {
+    return (o.games != 0 && s.games >= o.games) ||
+           (o.positions != 0 && s.positions >= o.positions) ||
+           (o.seconds != 0 && s.seconds() >= static_cast<double>(o.seconds));
+}
+
+// ---------------------------------------------------------------------------
+// Self-play
+// ---------------------------------------------------------------------------
+
+std::vector<std::string> load_book(const std::string& path) {
+    std::vector<std::string> lines;
+    std::ifstream file(path);
+    std::string line;
+    while (std::getline(file, line)) {
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        if (!line.empty())
+            lines.push_back(line);
+    }
+    return lines;
+}
+
+// Sets `game` to a fresh opening. False if the random moves ran into a
+// position with no legal move.
+bool setup_opening(GameState& game, const Options& o, const std::vector<std::string>& book,
+                   Rng& rng, std::uint64_t gameIndex) {
+    const bool fromBook = !book.empty() && static_cast<int>(rng.below(100)) < o.bookPercent;
+
+    int randomPlies;
+    if (fromBook) {
+        const std::string& fen = book[rng.below(static_cast<std::uint32_t>(book.size()))];
+        parse_fen(game.pos, fen.c_str());
+        game.ply = fen_start_ply(fen);
+        randomPlies = o.bookRandomPlies;
+    } else {
+        parse_fen(game.pos, start_position);
+        game.ply = 0;
+        randomPlies = o.randomPlies + static_cast<int>(gameIndex & 1);
+    }
+    game.reset_keys();
+
+    int moves[MAX_GENERATED_MOVES];
+    for (int i = 0; i < randomPlies; ++i) {
+        const int count = legal_moves(game.pos, moves);
+        if (count == 0)
+            return false;
+        game.play(moves[rng.below(static_cast<std::uint32_t>(count))]);
+    }
+    return true;
+}
+
+int run_selfplay(const Options& o) {
+    std::vector<std::string> book;
+    if (!o.book.empty()) {
+        book = load_book(o.book);
+        if (book.empty()) {
+            std::fprintf(stderr, "datagen: no positions in book '%s'\n", o.book.c_str());
+            return 1;
+        }
+    }
+
+    std::FILE* file = std::fopen(o.out.c_str(), "ab");
+    if (file == nullptr) {
+        std::fprintf(stderr, "datagen: cannot open '%s' for writing\n", o.out.c_str());
+        return 1;
+    }
+
+    Rng rng(o.seed);
+    auto scratch = std::make_unique<thrawn::Position>();
+    GameState game{pos, {}, 0};
+    GameRecord record;
+    Stats stats;
+    stats.start = get_time_ms();
+    std::uint64_t gameIndex = 0;
+    int moves[MAX_GENERATED_MOVES];
+
+    std::printf("datagen selfplay: seed %llu nodes %llu/%llu book %zu positions -> %s\n",
+                static_cast<unsigned long long>(o.seed),
+                static_cast<unsigned long long>(o.softNodes),
+                static_cast<unsigned long long>(o.hardNodes), book.size(), o.out.c_str());
+    std::fflush(stdout);
+
+    while (!limit_reached(o, stats)) {
+        ++gameIndex;
+        new_game();
+        if (!setup_opening(game, o, book, rng, gameIndex)) {
+            ++stats.discarded;
+            continue;
+        }
+
+        record.begin(game.pos, game.ply);
+        std::uint8_t wdl = kWdlDraw;
+        bool decided = false;
+        bool discard = false;
+        int winStreak = 0;
+        int winSign = 0;
+        int drawStreak = 0;
+
+        for (int played = 0; played < o.maxPlies; ++played) {
+            const int stm = game.pos->colour_to_move;
+
+            if (legal_moves(game.pos, moves) == 0) {
+                if (in_check(game.pos))
+                    wdl = stm == white ? kWdlBlackWin : kWdlWhiteWin;
+                decided = true;
+                break;
+            }
+            if (game.pos->fifty_move >= 100 || insufficient_material(game.pos) ||
+                game.threefold()) {
+                decided = true;
+                break;
+            }
+
+            const SearchOutcome search = run_search(game.pos, scratch.get(), o);
+            stats.nodes += static_cast<std::uint64_t>(threadDatas[0].nodes);
+            if (search.move == 0) {
+                discard = true;
+                break;
+            }
+            if (played == 0 && std::abs(search.score) > o.maxOpeningScore) {
+                discard = true;
+                break;
+            }
+
+            record.add(game.pos, search.move, search.score);
+
+            const int whiteScore = stm == white ? search.score : -search.score;
+            const int sign = whiteScore > 0 ? 1 : -1;
+
+            // A found mate decides the game outright.
+            if (std::abs(whiteScore) >= mateScore) {
+                wdl = sign > 0 ? kWdlWhiteWin : kWdlBlackWin;
+                decided = true;
+                break;
+            }
+
+            if (std::abs(whiteScore) >= o.winAdjScore) {
+                winStreak = sign == winSign ? winStreak + 1 : 1;
+                winSign = sign;
+                if (winStreak >= o.winAdjPlies) {
+                    wdl = sign > 0 ? kWdlWhiteWin : kWdlBlackWin;
+                    decided = true;
+                    break;
+                }
+            } else {
+                winStreak = 0;
+                winSign = 0;
+            }
+
+            if (game.ply >= o.drawAdjMinPly && std::abs(whiteScore) <= o.drawAdjScore) {
+                if (++drawStreak >= o.drawAdjPlies) {
+                    decided = true;
+                    break;
+                }
+            } else {
+                drawStreak = 0;
+            }
+
+            game.play(search.move);
+        }
+
+        // Running into maxPlies undecided is a draw.
+        (void)decided;
+
+        if (discard || record.positions == 0) {
+            ++stats.discarded;
+            continue;
+        }
+
+        const std::uint64_t gamePositions = record.positions;
+        if (!record.write(file, wdl)) {
+            std::fprintf(stderr, "datagen: write to '%s' failed\n", o.out.c_str());
+            std::fclose(file);
+            return 1;
+        }
+        stats.count(wdl, gamePositions);
+        if (stats.games % static_cast<std::uint64_t>(o.reportEvery) == 0)
+            stats.print("datagen");
+    }
+
+    std::fclose(file);
+    stats.print("datagen done");
+    return 0;
+}
+
+// ---------------------------------------------------------------------------
+// Rescore: replay recorded games and attach this engine's search scores
+// ---------------------------------------------------------------------------
+// Input: one game per line, "<result> <uci move> <uci move> ...", from the
+// standard start position; result is 1-0, 0-1 or 1/2-1/2.
+
+int run_rescore(const Options& o) {
+    if (o.in.empty()) {
+        std::fprintf(stderr, "datagen: rescore needs 'in <games.txt>'\n");
+        return 1;
+    }
+    std::ifstream input(o.in);
+    if (!input) {
+        std::fprintf(stderr, "datagen: cannot open '%s'\n", o.in.c_str());
+        return 1;
+    }
+    std::FILE* file = std::fopen(o.out.c_str(), "ab");
+    if (file == nullptr) {
+        std::fprintf(stderr, "datagen: cannot open '%s' for writing\n", o.out.c_str());
+        return 1;
+    }
+
+    auto scratch = std::make_unique<thrawn::Position>();
+    GameState game{pos, {}, 0};
+    GameRecord record;
+    Stats stats;
+    stats.start = get_time_ms();
+
+    std::printf("datagen rescore: %s nodes %llu/%llu skip %d plies -> %s\n", o.in.c_str(),
+                static_cast<unsigned long long>(o.softNodes),
+                static_cast<unsigned long long>(o.hardNodes), o.skipPlies, o.out.c_str());
+    std::fflush(stdout);
+
+    std::string line;
+    while (!limit_reached(o, stats) && std::getline(input, line)) {
+        std::istringstream tokens(line);
+        std::string result;
+        if (!(tokens >> result))
+            continue;
+
+        std::uint8_t wdl;
+        if (result == "1-0") wdl = kWdlWhiteWin;
+        else if (result == "0-1") wdl = kWdlBlackWin;
+        else if (result == "1/2-1/2") wdl = kWdlDraw;
+        else {
+            ++stats.discarded;
+            continue;
+        }
+
+        new_game();
+        parse_fen(game.pos, start_position);
+        game.ply = 0;
+        game.reset_keys();
+
+        bool recording = false;
+        std::string moveText;
+        while (tokens >> moveText) {
+            const int move = uci_parse_move(game.pos, moveText.c_str());
+            if (move == 0)
+                break;   // not a legal move here: keep what was scored so far
+
+            if (game.ply >= o.skipPlies) {
+                if (!recording) {
+                    record.begin(game.pos, game.ply);
+                    recording = true;
+                }
+                const SearchOutcome search = run_search(game.pos, scratch.get(), o);
+                stats.nodes += static_cast<std::uint64_t>(threadDatas[0].nodes);
+                if (search.move == 0)
+                    break;
+                record.add(game.pos, move, search.score);
+            }
+
+            game.play(move);
+        }
+
+        if (!recording || record.positions == 0) {
+            ++stats.discarded;
+            continue;
+        }
+
+        const std::uint64_t gamePositions = record.positions;
+        if (!record.write(file, wdl)) {
+            std::fprintf(stderr, "datagen: write to '%s' failed\n", o.out.c_str());
+            std::fclose(file);
+            return 1;
+        }
+        stats.count(wdl, gamePositions);
+        if (stats.games % static_cast<std::uint64_t>(o.reportEvery) == 0)
+            stats.print("rescore");
+    }
+
+    std::fclose(file);
+    stats.print("rescore done");
+    return 0;
+}
+
+} // namespace
+
+int datagen_main(int argc, char** argv) {
+    Options options;
+    std::string error;
+    if (!parse_options(argc, argv, options, error)) {
+        std::fprintf(stderr, "datagen: %s\n", error.c_str());
+        return 1;
+    }
+
+    tt->initTable(options.hashMb);
+    search_silent = true;
+
+    if (options.mode == "selfplay")
+        return run_selfplay(options);
+    if (options.mode == "rescore")
+        return run_rescore(options);
+
+    std::fprintf(stderr, "datagen: unknown mode '%s' (selfplay | rescore)\n",
+                 options.mode.c_str());
+    return 1;
+}

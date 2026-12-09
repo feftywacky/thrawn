@@ -375,8 +375,15 @@ void communicate() {
         stopped.store(1, std::memory_order_relaxed);
     }
 
+    // The hard node budget, under the same depth-1 exemption.
+    if (search_hard_nodes != 0 &&
+        static_cast<std::uint64_t>(threadDatas[0].nodes) >= search_hard_nodes &&
+        main_completed_depth.load(std::memory_order_relaxed) > 0) {
+        stopped.store(1, std::memory_order_relaxed);
+    }
+
     // read GUI input
-	if (!bench_running)
+	if (!bench_running && !search_silent)
 		read_input();
 }
 

@@ -19,6 +19,9 @@
 
 std::atomic<int> main_completed_depth{0};
 int previous_root_score = TM_SCORE_UNKNOWN;
+std::uint64_t search_soft_nodes = 0;
+std::uint64_t search_hard_nodes = 0;
+bool search_silent = false;
 
 namespace {
 
@@ -350,7 +353,7 @@ void smp_worker_thread_func(thrawn::Position* pos, int threadID, int maxDepth)
                 td->pv_table[0] = backup_pv;
                 td->pv_length[0] = backup_pv_length;
 
-                if (threadID == 0)
+                if (threadID == 0 && !search_silent)
                     print_iteration_info(td, curr_depth, score, BOUND_UPPER);
             }
             // If the search fails high, keep some overlap and expand upward.
@@ -361,7 +364,7 @@ void smp_worker_thread_func(thrawn::Position* pos, int threadID, int maxDepth)
                 alpha = std::max(alpha, beta - delta);
                 beta = std::min(mateVal, score + delta);
 
-                if (threadID == 0)
+                if (threadID == 0 && !search_silent)
                     print_iteration_info(td, curr_depth, score, BOUND_LOWER);
             }
 
@@ -401,7 +404,7 @@ void smp_worker_thread_func(thrawn::Position* pos, int threadID, int maxDepth)
                 td->final_bound = BOUND_EXACT;
         }
         
-        if (threadID == 0)
+        if (threadID == 0 && !search_silent)
             print_iteration_info(td, curr_depth, score, BOUND_EXACT);
 
         if (threadID != 0)
@@ -417,6 +420,11 @@ void smp_worker_thread_func(thrawn::Position* pos, int threadID, int maxDepth)
                                   : 0;
         previous_best_move = bestMove;
         iteration_scores[curr_depth] = score;
+
+        // Soft node budget: enough has been spent, do not start another iteration.
+        if (search_soft_nodes != 0 &&
+            static_cast<std::uint64_t>(td->nodes) >= search_soft_nodes)
+            break;
 
         // Everything below stops the search early, so it needs a budget to
         // save: `go depth` / `movetime` / `infinite` run to their stated limit.
