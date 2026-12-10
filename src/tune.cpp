@@ -32,6 +32,7 @@ struct Tunable {
 };
 
 const Tunable tunables[] = {
+    {"EvalScalePercent", &NNUE_TUNE_SCALE_PERCENT, nullptr, 50, 200},
     {"AspirationWindow", &SEARCH_ASPIRATION_WINDOW_SIZE, nullptr, 4, 40},
     {"RfpDepthMul", &SEARCH_REVERSE_FUTILITY_DEPTH_MUL, nullptr, 40, 160},
     {"RfpMin", &SEARCH_REVERSE_FUTILITY_MIN, nullptr, 0, 80},

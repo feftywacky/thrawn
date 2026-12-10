@@ -1396,7 +1396,12 @@ int32_t forward_tail(const Network& net, int bucket, const uint8_t* x, Trace* tr
 }
 
 inline int to_centipawns(const Network& net, int32_t out) {
+#ifdef THRAWN_TUNE
+    const int64_t cp = static_cast<int64_t>(out) * net.eval_scale * NNUE_TUNE_SCALE_PERCENT /
+                       (kOutOne * 100);
+#else
     const int64_t cp = static_cast<int64_t>(out) * net.eval_scale / kOutOne;
+#endif
     return static_cast<int>(std::clamp<int64_t>(cp, -kMaxEval, kMaxEval));
 }
 
