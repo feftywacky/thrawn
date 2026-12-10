@@ -1,4 +1,5 @@
 #include "search.h"
+#include "tune.h"
 #include "evaluation.h"
 #include "move_generator.h"
 #include "move_helpers.h"
@@ -46,8 +47,14 @@ LmrTable build_lmr_table() {
     return table;
 }
 
+#ifdef THRAWN_TUNE
+// A tuning build rebuilds the table when a tunable is set, which happens
+// between searches only.
+LmrTable lmr_table = build_lmr_table();
+#else
 // Const and filled before main(), so every search thread reads it race-free.
 const LmrTable lmr_table = build_lmr_table();
+#endif
 
 int lmr_table_reduction(int depth, int move_number) {
     const int d = std::clamp(depth, 0, MAX_DEPTH);
@@ -2354,3 +2361,6 @@ int isRepetition(thrawn::Position* pos)
     return 0;
 }
 
+#ifdef THRAWN_TUNE
+void tune_rebuild_tables() { lmr_table = build_lmr_table(); }
+#endif

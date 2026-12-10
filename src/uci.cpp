@@ -2,6 +2,7 @@
 #include <windows.h>
 #endif
 #include "uci.h"
+#include "tune.h"
 #include "move_generator.h"
 #include "move_helpers.h"
 #include "bitboard_helpers.h"
@@ -615,6 +616,9 @@ void uci_loop(thrawn::Position* pos)
                  << TM_MOVE_OVERHEAD_DEFAULT << " min " << TM_MOVE_OVERHEAD_MIN
                  << " max " << TM_MOVE_OVERHEAD_MAX << "\n";
             cout << "option name EvalFile type string default <embedded>" << "\n";
+#ifdef THRAWN_TUNE
+            tune_print_options();
+#endif
             cout << "uciok\n";
         }
         
@@ -652,6 +656,10 @@ void uci_loop(thrawn::Position* pos)
                 nnue_init(optionValue.c_str());
                 nnue_refresh_root(pos);
             }
+#ifdef THRAWN_TUNE
+            else if (tune_set_option(optionName, optionValue)) {
+            }
+#endif
             else {
                 std::cout << "info string Unknown option " << optionName << std::endl;
             }

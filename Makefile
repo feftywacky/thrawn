@@ -10,6 +10,13 @@ CXXFLAGS := -std=c++17 -Wall -Wextra -MMD -MP
 CPPFLAGS :=
 LDFLAGS  :=
 
+# make TUNE=1: the search constants marked TUNABLE become UCI options for a
+# parameter tuner (src/tune.h). Objects sit beside the sources, so `make clean`
+# when switching between a tuning build and a normal one.
+ifeq ($(TUNE),1)
+    CPPFLAGS += -DTHRAWN_TUNE
+endif
+
 ###############################################################################
 # Host detection (the machine running make) -> RM / RMDIR / MKDIR / default TARGET
 ###############################################################################

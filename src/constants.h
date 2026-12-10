@@ -8,6 +8,16 @@
 
 using namespace std;
 
+// A tuning build (make TUNE=1) turns the constants marked TUNABLE into
+// variables that `setoption` can set (src/tune.cpp lists them with their
+// ranges), so a tuner can play one set of values against another. In every
+// other build they are the compile-time constants below.
+#ifdef THRAWN_TUNE
+#define TUNABLE inline
+#else
+#define TUNABLE constexpr
+#endif
+
 // ----------------------------------------
 // Some constants used in the search
 // ----------------------------------------
@@ -30,7 +40,7 @@ constexpr int NODE_COUNTER_BATCH = 1024;
 constexpr std::array<int, 6> PIECE_VALUES = {100, 320, 330, 500, 900, 20000};
 
 constexpr int SEARCH_ASPIRATION_WINDOW_DEPTH = 4;
-constexpr int SEARCH_ASPIRATION_WINDOW_SIZE = 12;
+TUNABLE int SEARCH_ASPIRATION_WINDOW_SIZE = 12;
 constexpr int SEARCH_ASPIRATION_THREAD_DELTA = 2;
 constexpr int SEARCH_ASPIRATION_THREAD_CYCLE = 4;
 constexpr int SEARCH_CHECK_EXTENSION = 1;
@@ -38,12 +48,12 @@ constexpr int SEARCH_CHECK_EXTENSION = 1;
 // History bonus/malus are linear in depth and capped well below the table
 // limit, so a single deep update cannot saturate an entry.
 constexpr int SEARCH_HISTORY_MAX = 16384;
-constexpr int SEARCH_HISTORY_BONUS_DEPTH = 180;
-constexpr int SEARCH_HISTORY_BONUS_BIAS = 16;
-constexpr int SEARCH_HISTORY_BONUS_MAX = 1500;
-constexpr int SEARCH_HISTORY_MALUS_DEPTH = 260;
-constexpr int SEARCH_HISTORY_MALUS_BIAS = -30;
-constexpr int SEARCH_HISTORY_MALUS_MAX = 1900;
+TUNABLE int SEARCH_HISTORY_BONUS_DEPTH = 180;
+TUNABLE int SEARCH_HISTORY_BONUS_BIAS = 16;
+TUNABLE int SEARCH_HISTORY_BONUS_MAX = 1500;
+TUNABLE int SEARCH_HISTORY_MALUS_DEPTH = 260;
+TUNABLE int SEARCH_HISTORY_MALUS_BIAS = -30;
+TUNABLE int SEARCH_HISTORY_MALUS_MAX = 1900;
 constexpr int SEARCH_CONTINUATION_HISTORY_NUMERATOR = 3;
 constexpr int SEARCH_CONTINUATION_HISTORY_DENOMINATOR = 4;
 // Continuation history looks 1 and 2 plies back; the older ply carries less.
@@ -55,13 +65,13 @@ constexpr int SEARCH_CONTINUATION_HISTORY_DECAY_DENOMINATOR = 4;
 // positions that share it. Applied as weight * entry / 512.
 constexpr int SEARCH_CORRECTION_HISTORY_SIZE = 16384;
 constexpr int SEARCH_CORRECTION_HISTORY_MAX = 1024;
-constexpr int SEARCH_CORRECTION_HISTORY_WEIGHT = 24;
+TUNABLE int SEARCH_CORRECTION_HISTORY_WEIGHT = 24;
 constexpr int SEARCH_CORRECTION_HISTORY_DEPTH_DIVISOR = 8;
 // Further tables share the pawn table's update rule, each keyed on a different
 // slice of the position; their corrections add, weighted the same way.
-constexpr int SEARCH_NONPAWN_CORRECTION_WEIGHT = 24;
-constexpr int SEARCH_MINOR_CORRECTION_WEIGHT = 20;
-constexpr int SEARCH_CONT_CORRECTION_WEIGHT = 16;
+TUNABLE int SEARCH_NONPAWN_CORRECTION_WEIGHT = 24;
+TUNABLE int SEARCH_MINOR_CORRECTION_WEIGHT = 20;
+TUNABLE int SEARCH_CONT_CORRECTION_WEIGHT = 16;
 
 constexpr int SEARCH_QUEEN_PROMOTION_SCORE = 10499;
 
@@ -73,51 +83,51 @@ constexpr int SEARCH_THREAT_ENTER_PENALTY = 45;
 // Reverse futility: margin scales with depth, one depth step cheaper when the
 // eval trend is with us. No lower depth bound beyond the floor.
 constexpr int SEARCH_REVERSE_FUTILITY_MAX_DEPTH = 11;
-constexpr int SEARCH_REVERSE_FUTILITY_DEPTH_MUL = 87;
-constexpr int SEARCH_REVERSE_FUTILITY_MIN = 22;
+TUNABLE int SEARCH_REVERSE_FUTILITY_DEPTH_MUL = 87;
+TUNABLE int SEARCH_REVERSE_FUTILITY_MIN = 22;
 
 // Razoring: linear in depth and applied at every depth, since the margin
 // outruns any real eval gap long before the depth matters.
-constexpr int SEARCH_RAZOR_DEPTH_FACTOR = 352;
+TUNABLE int SEARCH_RAZOR_DEPTH_FACTOR = 352;
 
 constexpr int SEARCH_NULL_MOVE_MIN_DEPTH = 3;
 constexpr int SEARCH_NULL_MOVE_BASE_REDUCTION = 4;
 constexpr int SEARCH_NULL_MOVE_DEPTH_DIVISOR = 3;
-constexpr int SEARCH_NULL_MOVE_EVAL_DIVISOR = 120;
+TUNABLE int SEARCH_NULL_MOVE_EVAL_DIVISOR = 120;
 constexpr int SEARCH_NULL_MOVE_EVAL_BONUS_MAX = 4;
 constexpr int SEARCH_NULL_MOVE_VERIFICATION_DEPTH = 16;
 
 // Move-loop futility, keyed on the LMR-reduced depth rather than node depth.
 constexpr int SEARCH_FUTILITY_MAX_DEPTH = 10;
-constexpr int SEARCH_FUTILITY_BASE_MARGIN = 159;
-constexpr int SEARCH_FUTILITY_DEPTH_FACTOR = 153;
+TUNABLE int SEARCH_FUTILITY_BASE_MARGIN = 159;
+TUNABLE int SEARCH_FUTILITY_DEPTH_FACTOR = 153;
 
 // Late move pruning: (BASE + depth^2) / (2 - improving) over all moves seen.
 // The quadratic bounds its own reach, so no separate depth limit.
 constexpr int SEARCH_LATE_MOVE_PRUNING_BASE = 3;
 
 constexpr int SEARCH_HISTORY_PRUNING_MAX_DEPTH = 6;
-constexpr int SEARCH_HISTORY_PRUNING_DEPTH_MARGIN = 5900;
+TUNABLE int SEARCH_HISTORY_PRUNING_DEPTH_MARGIN = 5900;
 
 // LMR starts at the second move (fourth at the root) from depth 2 up.
 constexpr int SEARCH_LMR_FIRST_MOVE = 1;
 constexpr int SEARCH_LMR_ROOT_EXTRA_MOVES = 2;
 constexpr int SEARCH_LMR_MIN_DEPTH = 2;
 constexpr int SEARCH_LMR_CUT_NODE_REDUCTION = 2;
-constexpr int SEARCH_LMR_QUIET_HISTORY_DIVISOR = 10900;
-constexpr int SEARCH_LMR_CAPTURE_HISTORY_DIVISOR = 4096;
+TUNABLE int SEARCH_LMR_QUIET_HISTORY_DIVISOR = 10900;
+TUNABLE int SEARCH_LMR_CAPTURE_HISTORY_DIVISOR = 4096;
 constexpr int SEARCH_LMR_HISTORY_CAP = 5;
 
 constexpr int SEARCH_SINGULAR_EXTENSION_MIN_DEPTH = 6;
 constexpr int SEARCH_SINGULAR_EXTENSION_DEPTH_MARGIN = 3;
 constexpr int SEARCH_SINGULAR_BETA_DEPTH_MARGIN = 1;
-constexpr int SEARCH_SINGULAR_DOUBLE_MARGIN = 14;
+TUNABLE int SEARCH_SINGULAR_DOUBLE_MARGIN = 14;
 constexpr int SEARCH_SINGULAR_NEGATIVE_EXTENSION = 2;
 
 constexpr int SEARCH_PROBCUT_MIN_DEPTH = 5;
 constexpr int SEARCH_PROBCUT_REDUCTION = 3;
-constexpr int SEARCH_PROBCUT_MARGIN = 190;
-constexpr int SEARCH_PROBCUT_IMPROVING_MARGIN = 40;
+TUNABLE int SEARCH_PROBCUT_MARGIN = 190;
+TUNABLE int SEARCH_PROBCUT_IMPROVING_MARGIN = 40;
 constexpr int SEARCH_PROBCUT_SEE_MARGIN = 0;
 
 // Internal iterative reductions: with no TT move to guide ordering at a deep
@@ -125,30 +135,30 @@ constexpr int SEARCH_PROBCUT_SEE_MARGIN = 0;
 constexpr int SEARCH_IIR_MIN_DEPTH = 4;
 constexpr int SEARCH_IIR_REDUCTION = 1;
 
-constexpr int SEARCH_QSEARCH_DELTA_MARGIN = 156;
+TUNABLE int SEARCH_QSEARCH_DELTA_MARGIN = 156;
 
 // Move-loop futility for captures (not checks): eval plus the victim still
 // cannot reach alpha.
 constexpr int SEARCH_CAPTURE_FUTILITY_MAX_DEPTH = 6;
-constexpr int SEARCH_CAPTURE_FUTILITY_BASE = 230;
-constexpr int SEARCH_CAPTURE_FUTILITY_DEPTH_FACTOR = 150;
+TUNABLE int SEARCH_CAPTURE_FUTILITY_BASE = 230;
+TUNABLE int SEARCH_CAPTURE_FUTILITY_DEPTH_FACTOR = 150;
 
 // Static eval shrinks toward a draw as the 50-move counter runs:
 // eval * (DIVISOR - fifty_move) / DIVISOR.
-constexpr int SEARCH_FIFTY_MOVE_DAMPING_DIVISOR = 220;
+TUNABLE int SEARCH_FIFTY_MOVE_DAMPING_DIVISOR = 220;
 
 // Aspiration: after a fail-high, the re-search runs up to this many plies
 // shallower than the iteration's depth.
 constexpr int SEARCH_ASPIRATION_MAX_FAIL_HIGH_REDUCTION = 3;
-constexpr int SEARCH_QSEARCH_SEE_MARGIN = -32;
+TUNABLE int SEARCH_QSEARCH_SEE_MARGIN = -32;
 
 constexpr int SEARCH_SEE_PRUNE_MAX_DEPTH = 10;
-constexpr int SEARCH_SEE_PRUNE_CAPTURE_MARGIN = 96;
-constexpr int SEARCH_SEE_PRUNE_QUIET_MARGIN = 21;
+TUNABLE int SEARCH_SEE_PRUNE_CAPTURE_MARGIN = 96;
+TUNABLE int SEARCH_SEE_PRUNE_QUIET_MARGIN = 21;
 
 // lmr_table[d][m] = int(SEARCH_LMR_TABLE_BASE + log(d) * log(m) / SEARCH_LMR_TABLE_DIVISOR)
-constexpr double SEARCH_LMR_TABLE_BASE = 0.99;
-constexpr double SEARCH_LMR_TABLE_DIVISOR = 3.14;
+TUNABLE double SEARCH_LMR_TABLE_BASE = 0.99;
+TUNABLE double SEARCH_LMR_TABLE_DIVISOR = 3.14;
 constexpr int SEARCH_LMR_TABLE_MOVES = 64;
 
 constexpr int SEARCH_TACTICAL_CAPTURE_BASE_SCORE = 10000;
