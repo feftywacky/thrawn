@@ -94,7 +94,7 @@ DEPS    := $(OBJECTS:.o=.d)
 #   chimaera_spec.md); thrawn-nn-2 and older are a different architecture and
 #   will not load.
 ###############################################################################
-NNUE_FILE ?= $(abspath nn/thrawn-nn-3.nnue)
+NNUE_FILE ?= $(abspath nn/chimaera-50b-s214.nnue)
 # Surfaced in UCI info strings (e.g. "Loaded embedded default NNUE (thrawn-nn-3)").
 NNUE_NAME := $(basename $(notdir $(NNUE_FILE)))
 EMBED_OBJ := src/nnue_embedded_data.o
