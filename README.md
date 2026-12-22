@@ -25,7 +25,7 @@ For a normal native build, install:
 
 - GNU Make
 - A C++17 compiler (`g++` or `clang++`)
-- The default NNUE file at `nn/thrawn-nn-2.nnue`, or pass `NNUE_FILE=/path/to/net.nnue`
+- The default NNUE file at `nn/chimaera-sf50b-s214.nnue`, or pass `NNUE_FILE=/path/to/net.nnue`
 
 The Makefile defaults to `g++` unless `CXX` is set. On macOS, install Apple's
 command line tools (`xcode-select --install`); they provide `make` and a `g++`
@@ -55,7 +55,7 @@ make distclean   # also remove build/
 
 ### Embedded NNUE network
 
-The default network is compiled directly into the binary (`nn/thrawn-nn-2.nnue`
+The default network is compiled directly into the binary (`nn/chimaera-sf50b-s214.nnue`
 is embedded via `.incbin` at `src/nnue_embedded_data.S`), so building requires
 that file to be present:
 
@@ -85,7 +85,7 @@ make TARGET=linux   ARCH=x86-64-avx512 CXX=x86_64-unknown-linux-gnu-g++   # Linu
 
 `make release` cross-builds every target into `build/`. It expects an Apple
 Silicon macOS host with the cross toolchains installed via Homebrew, and
-`nn/thrawn-nn-2.nnue` present (see [Embedded NNUE network](#embedded-nnue-network)):
+`nn/chimaera-sf50b-s214.nnue` present (see [Embedded NNUE network](#embedded-nnue-network)):
 
 ```bash
 brew install mingw-w64                                          # Windows cross compiler
