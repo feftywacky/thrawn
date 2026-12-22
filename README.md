@@ -11,9 +11,17 @@ Thrawn's ratings are tracked by [CCRL](https://computerchess.org.uk/ccrl/404/).
 | v3.2 | 3592 | 3524 | [thrawn-nn-2](https://github.com/feftywacky/thrawn-nnue/releases/tag/thrawn-nn-2) |
 | v3.1 | 3470 | 3396 | [thrawn-nn-2](https://github.com/feftywacky/thrawn-nnue/releases/tag/thrawn-nn-2) |
 | v3.0 | 2942 | - | [thrawn-nn-1](https://github.com/feftywacky/thrawn-nnue/releases/tag/thrawn-nn-1) |
-| v2.2 | ~2900 | - | Stockfish NNUE |
-| v2.0 | ~2800 | - | Stockfish NNUE |
+| v2.2 | ~2900 | - | Third-party NNUE |
+| v2.0 | ~2800 | - | Third-party NNUE |
 | v1.1 | 1898 | - | HCE |
+
+## Network
+The evaluation is a Chimaera network: a piece-square accumulator with a second
+feature set for piece tension (hanging and pinned pieces, and those attacked by a
+lesser piece), gated by a small pawn-structure encoder. The architecture, the file
+format and the trainer are in
+[thrawn-nnue](https://github.com/feftywacky/thrawn-nnue). The engine loads only
+networks in this format; `thrawn-nn-2` and earlier belong to the releases above.
 
 ## Getting Started
 Download from latest release or build from source. Released binaries have the
@@ -25,7 +33,8 @@ For a normal native build, install:
 
 - GNU Make
 - A C++17 compiler (`g++` or `clang++`)
-- The default NNUE file at `nn/chimaera-50b-s214.nnue`, or pass `NNUE_FILE=/path/to/net.nnue`
+
+The default NNUE network is in the repository, so a clone builds as it is.
 
 The Makefile defaults to `g++` unless `CXX` is set. On macOS, install Apple's
 command line tools (`xcode-select --install`); they provide `make` and a `g++`
@@ -56,11 +65,11 @@ make distclean   # also remove build/
 ### Embedded NNUE network
 
 The default network is compiled directly into the binary (`nn/chimaera-50b-s214.nnue`
-is embedded via `.incbin` at `src/nnue_embedded_data.S`), so building requires
-that file to be present:
+is embedded via `.incbin` at `src/nnue_embedded_data.S`). To embed a different
+one:
 
 ```bash
-make NNUE_FILE=/path/to/other.nnue   # embed a different network instead
+make NNUE_FILE=/path/to/other.nnue
 ```
 
 A different net can still be swapped in at runtime without rebuilding, via the
@@ -84,8 +93,7 @@ make TARGET=linux   ARCH=x86-64-avx512 CXX=x86_64-unknown-linux-gnu-g++   # Linu
 ### Building all five at once
 
 `make release` cross-builds every target into `build/`. It expects an Apple
-Silicon macOS host with the cross toolchains installed via Homebrew, and
-`nn/chimaera-50b-s214.nnue` present (see [Embedded NNUE network](#embedded-nnue-network)):
+Silicon macOS host with the cross toolchains installed via Homebrew:
 
 ```bash
 brew install mingw-w64                                          # Windows cross compiler
@@ -93,5 +101,21 @@ brew install messense/macos-cross-toolchains/x86_64-unknown-linux-gnu   # Linux 
 make release                                                    # from the repo root
 ```
 
-## Testing:
+## Development
+`thrawn` below stands for the built binary.
+
+```bash
+# self-play training data in viriformat; src/datagen.h lists the modes and options
+thrawn datagen selfplay out games.vf nodes 5000 games 1000 seed 1
+
+# check the incremental evaluation against a from-scratch one; FENs on stdin
+thrawn nnue verify 3 < fens.txt
+
+# tune the search constants with SPSA; `make clean` again before a normal build
+make clean && make TUNE=1 OUTPUT_NAME=thrawn-tune
+tools/spsa.py --engine build/thrawn-tune --fastchess /path/to/fastchess \
+    --book book.epd --state spsa.json
+```
+
+## Testing
 Open source CLI tool to run matches between chess engines: https://github.com/Disservin/fastchess

@@ -12,9 +12,9 @@ constants moved a step along it and a step against it, and moves the constants
 toward the side that won. `--workers` batches run at the same time, each with
 its own direction and one game at a time, so no core waits for a batch to
 finish; a batch starts from the values as they are when it starts and its
-result is applied to the values as they are when it ends.
-Steps and learning rates follow their schedule too: the step
-of a constant ends at a twentieth of its range, and both decay slowly.
+result is applied to the values as they are when it ends. The step of a
+constant ends at a twentieth of its range; steps and learning rates both decay
+slowly.
 
 The state file is rewritten after every batch and a run given an existing
 state file continues it, so a machine that is taken away loses the batches in
@@ -140,7 +140,10 @@ def main():
                 state["values"][name] = min(high, max(low, state["values"][name] + move * result))
             state["batches"] += 1
             state["games"] += games
-            state_path.write_text(json.dumps(state, indent=1))
+            # Replaced in one step, so a reader never sees half a file.
+            partial = state_path.with_suffix(".tmp")
+            partial.write_text(json.dumps(state, indent=1))
+            partial.replace(state_path)
             window["games"] += games
             window["draws"] += draws
             if state["batches"] % args.report == 0 or state["batches"] == total:

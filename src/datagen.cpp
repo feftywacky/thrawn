@@ -19,9 +19,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <fstream>
-#include <iostream>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -32,6 +30,22 @@ namespace {
 // ---------------------------------------------------------------------------
 // Options
 // ---------------------------------------------------------------------------
+
+// Adjudication, in engine centipawns: a game is won after kWinAdjPlies
+// searches in a row beyond kWinAdjScore for the same side, and drawn after
+// kDrawAdjPlies in a row within kDrawAdjScore from ply kDrawAdjMinPly on.
+constexpr int kWinAdjScore = 3000;
+constexpr int kWinAdjPlies = 4;
+constexpr int kDrawAdjScore = 10;
+constexpr int kDrawAdjPlies = 16;
+constexpr int kDrawAdjMinPly = 80;
+constexpr int kMaxPlies = 400;
+
+// The game positions that get walks, tree samples and PV lines.
+constexpr int kSampleMaxScore = 600;
+constexpr int kSampleMinPly = 15;
+
+constexpr std::uint64_t kReportEvery = 100;   // games between progress lines
 
 struct Options {
     std::string mode;
@@ -56,25 +70,15 @@ struct Options {
     // An opening whose first search is further from level than this is dropped.
     int maxOpeningScore = 300;
 
-    // Adjudication, in engine centipawns.
-    int winAdjScore = 3000;
-    int winAdjPlies = 4;
-    int drawAdjScore = 10;
-    int drawAdjPlies = 16;
-    int drawAdjMinPly = 80;
-    int maxPlies = 400;
-
     // rescore: plies at the start of each game to replay without recording.
     int skipPlies = 12;
 
     // selfplay: random walks off the game, see "Random walks" below. `walks`
-    // per game position that is at least `walkMinPly` plies into the game and
-    // scored within `walkMaxScore` of level; each up to `walkLength` positions.
+    // per game position that is at least kSampleMinPly plies into the game and
+    // scored within kSampleMaxScore of level; each up to `walkLength` positions.
     std::string walkOut;
     int walks = 0;
     int walkLength = 3;
-    int walkMaxScore = 600;
-    int walkMinPly = 15;
 
     // selfplay: tree samples, see "Tree samples" below. Every `treeRate`-th
     // static evaluation of a search goes to `treeOut`, for the same game
@@ -90,8 +94,6 @@ struct Options {
     // relabel: percentage of the static evaluation in the new score; the rest
     // is the score already in the file.
     int blend = 100;
-
-    int reportEvery = 100;
 };
 
 bool parse_options(int argc, char** argv, Options& o, std::string& error) {
@@ -125,24 +127,15 @@ bool parse_options(int argc, char** argv, Options& o, std::string& error) {
         else if (key == "bookrandomplies") o.bookRandomPlies = i32();
         else if (key == "bookpercent") o.bookPercent = i32();
         else if (key == "maxopen") o.maxOpeningScore = i32();
-        else if (key == "winadjscore") o.winAdjScore = i32();
-        else if (key == "winadjplies") o.winAdjPlies = i32();
-        else if (key == "drawadjscore") o.drawAdjScore = i32();
-        else if (key == "drawadjplies") o.drawAdjPlies = i32();
-        else if (key == "drawadjminply") o.drawAdjMinPly = i32();
-        else if (key == "maxplies") o.maxPlies = i32();
         else if (key == "skipplies") o.skipPlies = i32();
         else if (key == "walkout") o.walkOut = value;
         else if (key == "walks") o.walks = i32();
         else if (key == "walklen") o.walkLength = i32();
-        else if (key == "walkmaxscore") o.walkMaxScore = i32();
-        else if (key == "walkminply") o.walkMinPly = i32();
         else if (key == "treeout") o.treeOut = value;
         else if (key == "treerate") o.treeRate = i32();
         else if (key == "pvout") o.pvOut = value;
         else if (key == "pvevery") o.pvEvery = i32();
         else if (key == "blend") o.blend = i32();
-        else if (key == "report") o.reportEvery = i32();
         else {
             error = "unknown option '" + key + "'";
             return false;
@@ -165,20 +158,16 @@ bool parse_options(int argc, char** argv, Options& o, std::string& error) {
         error = "'treerate' needs 'treeout <file>'";
         return false;
     }
-    o.treeRate = std::max(o.treeRate, 0);
     if (o.pvEvery > 0 && o.pvOut.empty()) {
         error = "'pvevery' needs 'pvout <file>'";
         return false;
     }
-    o.pvEvery = std::max(o.pvEvery, 0);
     o.blend = std::clamp(o.blend, 0, 100);
     o.walks = std::clamp(o.walks, 0, 64);
     o.walkLength = std::clamp(o.walkLength, 1, 32);
     if (o.hardNodes == 0)
         o.hardNodes = o.softNodes * 20;
     o.hashMb = std::clamp(o.hashMb, TT_MIN_MB, TT_MAX_MB);
-    o.maxPlies = std::clamp(o.maxPlies, 1, 500);
-    o.reportEvery = std::max(1, o.reportEvery);
     return true;
 }
 
@@ -211,12 +200,6 @@ struct Rng {
 // ---------------------------------------------------------------------------
 // Position helpers
 // ---------------------------------------------------------------------------
-
-bool in_check(const thrawn::Position* pos) {
-    const int side = pos->colour_to_move;
-    const uint64_t king = pos->piece_bitboards[side == white ? K : k];
-    return king != 0 && is_square_under_attack(pos, get_lsb_index(king), side ^ 1);
-}
 
 int legal_moves(thrawn::Position* pos, int* out) {
     MoveList moves;
@@ -295,7 +278,6 @@ int fen_start_ply(const std::string& fen) {
 struct SearchOutcome {
     int move = 0;
     int score = 0;   // side to move's view, engine centipawns
-    int depth = 0;
 };
 
 // One node-limited search of `game`, on a scratch copy so an aborted search
@@ -321,7 +303,6 @@ SearchOutcome run_search(const thrawn::Position* game, thrawn::Position* scratch
 
     const ThreadData& td = threadDatas[0];
     SearchOutcome outcome;
-    outcome.depth = td.final_depth;
     outcome.score = td.final_score;
     outcome.move = td.pv_length[0] > 0 ? td.pv_table[0][0] : 0;
     return outcome;
@@ -427,14 +408,75 @@ struct GameRecord {
                            static_cast<std::int16_t>(std::clamp(whiteScore, -32000, 32000))));
         ++positions;
     }
+};
 
-    bool write(std::FILE* file, std::uint8_t wdl) {
-        bytes[kWdlOffset] = wdl;
+// Complete viriformat games, held back until the result they share is known.
+struct GameBuffer {
+    std::vector<std::uint8_t> bytes;
+    std::vector<std::size_t> starts;
+    std::uint64_t positions = 0;
+
+    void clear() {
+        bytes.clear();
+        starts.clear();
+        positions = 0;
+    }
+
+    // `labelled` is the number of positions in the game that carry a score.
+    void append(const GameRecord& game, std::uint64_t labelled) {
+        starts.push_back(bytes.size());
+        bytes.insert(bytes.end(), game.bytes.begin(), game.bytes.end());
         bytes.insert(bytes.end(), 4, 0);
+        positions += labelled;
+    }
+
+    void append(const GameBuffer& other) {
+        for (std::size_t start : other.starts)
+            starts.push_back(bytes.size() + start);
+        bytes.insert(bytes.end(), other.bytes.begin(), other.bytes.end());
+        positions += other.positions;
+    }
+};
+
+// An output file and the games waiting to go into it. One that was never
+// opened writes nothing.
+class GameFile {
+public:
+    GameBuffer pending;
+
+    GameFile() = default;
+    GameFile(const GameFile&) = delete;
+    GameFile& operator=(const GameFile&) = delete;
+    ~GameFile() {
+        if (file != nullptr)
+            std::fclose(file);
+    }
+
+    bool open(const std::string& filePath) {
+        path = filePath;
+        file = std::fopen(path.c_str(), "ab");
+        if (file == nullptr)
+            std::fprintf(stderr, "datagen: cannot open '%s' for writing\n", path.c_str());
+        return file != nullptr;
+    }
+
+    // Writes the pending games with the result `wdl`.
+    bool write(std::uint8_t wdl) {
+        std::vector<std::uint8_t>& bytes = pending.bytes;
+        if (bytes.empty())
+            return true;
+        for (std::size_t start : pending.starts)
+            bytes[start + kWdlOffset] = wdl;
         const bool ok = std::fwrite(bytes.data(), 1, bytes.size(), file) == bytes.size() &&
                         std::fflush(file) == 0;
+        if (!ok)
+            std::fprintf(stderr, "datagen: write to '%s' failed\n", path.c_str());
         return ok;
     }
+
+private:
+    std::FILE* file = nullptr;
+    std::string path;
 };
 
 // ---------------------------------------------------------------------------
@@ -463,7 +505,7 @@ bool quiet_move(int move) {
 // quiet moves of such a position and returns their number; -1 for a position
 // that is not quiet. Makes and takes back moves on `pos`.
 int quiet_moves(thrawn::Position* pos, int* quiet) {
-    if (in_check(pos))
+    if (side_to_move_in_check(pos))
         return -1;
     int moves[MAX_GENERATED_MOVES];
     const int count = legal_moves(pos, moves);
@@ -539,7 +581,7 @@ int pv_line(thrawn::Position* pos, int gamePly, const int* pv, int pvLength, Gam
         const int count = legal_moves(pos, moves);
         if (std::find(moves, moves + count, pv[i]) == moves + count)
             break;
-        if (i == 0 || in_check(pos)) {
+        if (i == 0 || side_to_move_in_check(pos)) {
             line.add(pos, pv[i], kUnlabelled);
         } else {
             line.add(pos, pv[i], evaluate(pos));
@@ -569,35 +611,6 @@ int pv_line(thrawn::Position* pos, int gamePly, const int* pv, int pvLength, Gam
     return evaluated;
 }
 
-// The walks of the game being played, held back until its result is known.
-struct WalkBuffer {
-    std::vector<std::uint8_t> bytes;
-    std::vector<std::size_t> starts;
-    std::uint64_t positions = 0;
-
-    void clear() {
-        bytes.clear();
-        starts.clear();
-        positions = 0;
-    }
-
-    void append(const GameRecord& walk, int evaluated) {
-        starts.push_back(bytes.size());
-        bytes.insert(bytes.end(), walk.bytes.begin(), walk.bytes.end());
-        bytes.insert(bytes.end(), 4, 0);
-        positions += static_cast<std::uint64_t>(evaluated);
-    }
-
-    bool write(std::FILE* file, std::uint8_t wdl) {
-        if (bytes.empty())
-            return true;
-        for (std::size_t start : starts)
-            bytes[start + kWdlOffset] = wdl;
-        return std::fwrite(bytes.data(), 1, bytes.size(), file) == bytes.size() &&
-               std::fflush(file) == 0;
-    }
-};
-
 // ---------------------------------------------------------------------------
 // Tree samples
 // ---------------------------------------------------------------------------
@@ -611,7 +624,7 @@ struct TreeSampler {
     std::uint64_t evaluations = 0;
     int rootGamePly = 0;      // game ply of the position being searched
     GameRecord record;
-    WalkBuffer search;        // samples of the search in progress
+    GameBuffer search;        // samples of the search in progress
 };
 
 TreeSampler treeSampler;
@@ -745,50 +758,17 @@ int run_selfplay(const Options& o) {
         }
     }
 
-    std::FILE* file = std::fopen(o.out.c_str(), "ab");
-    if (file == nullptr) {
-        std::fprintf(stderr, "datagen: cannot open '%s' for writing\n", o.out.c_str());
+    GameFile gameFile;
+    if (!gameFile.open(o.out))
         return 1;
-    }
-
-    std::FILE* walkFile = nullptr;
-    if (o.walks > 0) {
-        walkFile = std::fopen(o.walkOut.c_str(), "ab");
-        if (walkFile == nullptr) {
-            std::fprintf(stderr, "datagen: cannot open '%s' for writing\n", o.walkOut.c_str());
-            std::fclose(file);
-            return 1;
-        }
-    }
-
-    std::FILE* treeFile = nullptr;
-    if (o.treeRate > 0) {
-        treeFile = std::fopen(o.treeOut.c_str(), "ab");
-        if (treeFile == nullptr) {
-            std::fprintf(stderr, "datagen: cannot open '%s' for writing\n", o.treeOut.c_str());
-            std::fclose(file);
-            if (walkFile != nullptr)
-                std::fclose(walkFile);
-            return 1;
-        }
-        treeSampler.rate = o.treeRate;
-    }
-    WalkBuffer treeBuffer;
-
-    std::FILE* pvFile = nullptr;
-    if (o.pvEvery > 0) {
-        pvFile = std::fopen(o.pvOut.c_str(), "ab");
-        if (pvFile == nullptr) {
-            std::fprintf(stderr, "datagen: cannot open '%s' for writing\n", o.pvOut.c_str());
-            std::fclose(file);
-            if (walkFile != nullptr)
-                std::fclose(walkFile);
-            if (treeFile != nullptr)
-                std::fclose(treeFile);
-            return 1;
-        }
-    }
-    WalkBuffer pvBuffer;
+    GameFile walkFile;
+    GameFile treeFile;
+    GameFile pvFile;
+    if ((o.walks > 0 && !walkFile.open(o.walkOut)) ||
+        (o.treeRate > 0 && !treeFile.open(o.treeOut)) ||
+        (o.pvEvery > 0 && !pvFile.open(o.pvOut)))
+        return 1;
+    treeSampler.rate = o.treeRate;
     std::uint64_t pvCandidates = 0;
 
     Rng rng(o.seed);
@@ -799,7 +779,6 @@ int run_selfplay(const Options& o) {
     GameState game{pos, {}, 0};
     GameRecord record;
     GameRecord walk;
-    WalkBuffer walkBuffer;
     Stats stats;
     stats.start = get_time_ms();
     std::uint64_t gameIndex = 0;
@@ -820,33 +799,29 @@ int run_selfplay(const Options& o) {
         }
 
         record.begin(game.pos, game.ply);
-        walkBuffer.clear();
-        treeBuffer.clear();
-        pvBuffer.clear();
-        std::uint8_t wdl = kWdlDraw;
-        bool decided = false;
+        for (GameFile* file : {&gameFile, &walkFile, &treeFile, &pvFile})
+            file->pending.clear();
+        std::uint8_t wdl = kWdlDraw;   // also the result of a game that runs into kMaxPlies
         bool discard = false;
         int winStreak = 0;
         int winSign = 0;
         int drawStreak = 0;
 
-        for (int played = 0; played < o.maxPlies; ++played) {
+        for (int played = 0; played < kMaxPlies; ++played) {
             const int stm = game.pos->colour_to_move;
 
             const int legalCount = legal_moves(game.pos, moves);
             if (legalCount == 0) {
-                if (in_check(game.pos))
+                if (side_to_move_in_check(game.pos))
                     wdl = stm == white ? kWdlBlackWin : kWdlWhiteWin;
-                decided = true;
                 break;
             }
             if (game.pos->fifty_move >= 100 || insufficient_material(game.pos) ||
                 game.threefold()) {
-                decided = true;
                 break;
             }
 
-            if (treeFile != nullptr) {
+            if (o.treeRate > 0) {
                 treeSampler.rootGamePly = game.ply;
                 treeSampler.search.clear();
                 static_eval_observer = observe_static_eval;
@@ -865,18 +840,12 @@ int run_selfplay(const Options& o) {
 
             record.add(game.pos, search.move, search.score);
 
-            const bool nearLevel = game.ply >= o.walkMinPly &&
-                                   std::abs(search.score) <= o.walkMaxScore;
-            if (treeFile != nullptr && nearLevel) {
-                treeBuffer.starts.reserve(treeBuffer.starts.size() + treeSampler.search.starts.size());
-                for (std::size_t start : treeSampler.search.starts)
-                    treeBuffer.starts.push_back(treeBuffer.bytes.size() + start);
-                treeBuffer.bytes.insert(treeBuffer.bytes.end(), treeSampler.search.bytes.begin(),
-                                        treeSampler.search.bytes.end());
-                treeBuffer.positions += treeSampler.search.positions;
-            }
+            const bool nearLevel = game.ply >= kSampleMinPly &&
+                                   std::abs(search.score) <= kSampleMaxScore;
+            if (o.treeRate > 0 && nearLevel)
+                treeFile.pending.append(treeSampler.search);
 
-            const bool wantPv = pvFile != nullptr && nearLevel &&
+            const bool wantPv = o.pvEvery > 0 && nearLevel &&
                                 pvCandidates++ % static_cast<std::uint64_t>(o.pvEvery) == 0;
             const bool wantWalks = o.walks > 0 && legalCount >= 2 && nearLevel;
             if (wantPv || wantWalks) {
@@ -888,7 +857,7 @@ int run_selfplay(const Options& o) {
                 const int evaluated = pv_line(scratch.get(), game.ply, td.pv_table[0].data(),
                                               td.pv_length[0], walk);
                 if (evaluated > 0)
-                    pvBuffer.append(walk, evaluated);
+                    pvFile.pending.append(walk, evaluated);
                 if (scratch->zobristKey != game.pos->zobristKey || scratch->ply != 0) {
                     std::fprintf(stderr, "datagen: a PV line did not return to the game\n");
                     std::abort();
@@ -913,7 +882,7 @@ int run_selfplay(const Options& o) {
                     const int evaluated = random_walk(scratch.get(), game.ply, first,
                                                       o.walkLength, walkRng, walk);
                     if (evaluated > 0)
-                        walkBuffer.append(walk, evaluated);
+                        walkFile.pending.append(walk, evaluated);
                     if (scratch->zobristKey != game.pos->zobristKey || scratch->ply != 0) {
                         std::fprintf(stderr, "datagen: a walk did not return to the game\n");
                         std::abort();
@@ -927,16 +896,14 @@ int run_selfplay(const Options& o) {
             // A found mate decides the game outright.
             if (std::abs(whiteScore) >= mateScore) {
                 wdl = sign > 0 ? kWdlWhiteWin : kWdlBlackWin;
-                decided = true;
                 break;
             }
 
-            if (std::abs(whiteScore) >= o.winAdjScore) {
+            if (std::abs(whiteScore) >= kWinAdjScore) {
                 winStreak = sign == winSign ? winStreak + 1 : 1;
                 winSign = sign;
-                if (winStreak >= o.winAdjPlies) {
+                if (winStreak >= kWinAdjPlies) {
                     wdl = sign > 0 ? kWdlWhiteWin : kWdlBlackWin;
-                    decided = true;
                     break;
                 }
             } else {
@@ -944,9 +911,8 @@ int run_selfplay(const Options& o) {
                 winSign = 0;
             }
 
-            if (game.ply >= o.drawAdjMinPly && std::abs(whiteScore) <= o.drawAdjScore) {
-                if (++drawStreak >= o.drawAdjPlies) {
-                    decided = true;
+            if (game.ply >= kDrawAdjMinPly && std::abs(whiteScore) <= kDrawAdjScore) {
+                if (++drawStreak >= kDrawAdjPlies) {
                     break;
                 }
             } else {
@@ -956,44 +922,23 @@ int run_selfplay(const Options& o) {
             game.play(search.move);
         }
 
-        // Running into maxPlies undecided is a draw.
-        (void)decided;
-
         if (discard || record.positions == 0) {
             ++stats.discarded;
             continue;
         }
 
-        const std::uint64_t gamePositions = record.positions;
-        if (!record.write(file, wdl) ||
-            (walkFile != nullptr && !walkBuffer.write(walkFile, wdl)) ||
-            (treeFile != nullptr && !treeBuffer.write(treeFile, wdl)) ||
-            (pvFile != nullptr && !pvBuffer.write(pvFile, wdl))) {
-            std::fprintf(stderr, "datagen: write to '%s' failed\n", o.out.c_str());
-            std::fclose(file);
-            if (walkFile != nullptr)
-                std::fclose(walkFile);
-            if (treeFile != nullptr)
-                std::fclose(treeFile);
-            if (pvFile != nullptr)
-                std::fclose(pvFile);
-            return 1;
-        }
-        stats.count(wdl, gamePositions);
-        stats.walkPositions += walkBuffer.positions;
-        stats.treePositions += treeBuffer.positions;
-        stats.pvPositions += pvBuffer.positions;
-        if (stats.games % static_cast<std::uint64_t>(o.reportEvery) == 0)
+        gameFile.pending.append(record, record.positions);
+        for (GameFile* file : {&gameFile, &walkFile, &treeFile, &pvFile})
+            if (!file->write(wdl))
+                return 1;
+        stats.count(wdl, record.positions);
+        stats.walkPositions += walkFile.pending.positions;
+        stats.treePositions += treeFile.pending.positions;
+        stats.pvPositions += pvFile.pending.positions;
+        if (stats.games % kReportEvery == 0)
             stats.print("datagen");
     }
 
-    std::fclose(file);
-    if (walkFile != nullptr)
-        std::fclose(walkFile);
-    if (treeFile != nullptr)
-        std::fclose(treeFile);
-    if (pvFile != nullptr)
-        std::fclose(pvFile);
     stats.print("datagen done");
     return 0;
 }
@@ -1014,11 +959,9 @@ int run_rescore(const Options& o) {
         std::fprintf(stderr, "datagen: cannot open '%s'\n", o.in.c_str());
         return 1;
     }
-    std::FILE* file = std::fopen(o.out.c_str(), "ab");
-    if (file == nullptr) {
-        std::fprintf(stderr, "datagen: cannot open '%s' for writing\n", o.out.c_str());
+    GameFile gameFile;
+    if (!gameFile.open(o.out))
         return 1;
-    }
 
     auto scratch = std::make_unique<thrawn::Position>();
     GameState game{pos, {}, 0};
@@ -1079,18 +1022,15 @@ int run_rescore(const Options& o) {
             continue;
         }
 
-        const std::uint64_t gamePositions = record.positions;
-        if (!record.write(file, wdl)) {
-            std::fprintf(stderr, "datagen: write to '%s' failed\n", o.out.c_str());
-            std::fclose(file);
+        gameFile.pending.clear();
+        gameFile.pending.append(record, record.positions);
+        if (!gameFile.write(wdl))
             return 1;
-        }
-        stats.count(wdl, gamePositions);
-        if (stats.games % static_cast<std::uint64_t>(o.reportEvery) == 0)
+        stats.count(wdl, record.positions);
+        if (stats.games % kReportEvery == 0)
             stats.print("rescore");
     }
 
-    std::fclose(file);
     stats.print("rescore done");
     return 0;
 }
@@ -1241,7 +1181,7 @@ int run_relabel(const Options& o) {
             // position in check has no static evaluation to give.
             int whiteScore = oldScore;
             if (std::abs(oldScore) < kUnlabelled) {
-                if (in_check(pos)) {
+                if (side_to_move_in_check(pos)) {
                     whiteScore = kUnlabelled;
                 } else {
                     const int stmScore = evaluate(pos);
