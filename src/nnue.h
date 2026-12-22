@@ -7,7 +7,7 @@
 
 // Chimaera network inference. The architecture, file format and integer
 // arithmetic are specified in thrawn-nnue/docs/chimaera_spec.md; the trainer's
-// `QuantNet` (thrawn-nnue/chimaera/src/net.rs) is the reference this code
+// `QuantNet` (thrawn-nnue/src/net.rs) is the reference this code
 // matches bit for bit.
 
 // Loads `evalFile`, or the network embedded in the binary when it is null,
@@ -44,15 +44,11 @@ std::string nnue_feature_line(const thrawn::Position* pos);
 // reference, and requires identical accumulators and identical values at every
 // layer.
 bool nnue_verify_position(thrawn::Position* pos, std::string* error);
-// DEBUG_BUILD only: aborts if the accumulators already computed for pos->ply
-// do not match the board. Never touches the accumulator stack.
-void nnue_debug_check(const thrawn::Position* pos);
 
 struct NnueCacheStats {
     uint64_t pk_probes = 0;
     uint64_t pk_misses = 0;
 };
 NnueCacheStats nnue_cache_stats(const thrawn::Position* pos);
-std::string nnue_network_name();
 
 #endif

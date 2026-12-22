@@ -16,7 +16,6 @@
 #include "globals.h"
 #include "constants.h"
 #include "nnue.h"
-#include "nnue_tool.h"
 #include "timeman.h"
 #include "threading.h"
 #include <stdlib.h>
@@ -125,70 +124,6 @@ static bool option_name_equals(const std::string& lhs, const char* rhs) {
     }
 
     return true;
-}
-
-static void uci_report_raw_nnue(const char* command) {
-    if (!nnue_loaded()) {
-        std::cout << "info string NNUE not loaded\n";
-        return;
-    }
-
-    const std::string fen = trim_option_value(command + 7);
-    if (fen.empty()) {
-        std::cout << "info string usage: nnuefen <fen>\n";
-        return;
-    }
-
-    thrawn::Position scratch;
-    parse_fen(&scratch, fen.c_str());
-
-    std::cout << "info string nnue " << nnue_trace_line(&scratch) << "\n";
-    std::cout << "info string nnue features " << nnue_feature_line(&scratch) << "\n";
-}
-
-static void uci_report_engine_nnue(const char* command) {
-    if (!nnue_loaded()) {
-        std::cout << "info string NNUE not loaded\n";
-        return;
-    }
-
-    const std::string fen = trim_option_value(command + 13);
-    if (fen.empty()) {
-        std::cout << "info string usage: nnuefenengine <fen>\n";
-        return;
-    }
-
-    thrawn::Position scratch;
-    parse_fen(&scratch, fen.c_str());
-
-    std::cout << "info string engine nnue score " << evaluate(&scratch) << "\n";
-}
-
-static void uci_verify_nnue_search(const char* command, thrawn::Position* pos) {
-    if (!nnue_loaded()) {
-        std::cout << "info string NNUE not loaded\n";
-        return;
-    }
-
-    int depth = 3;
-    const std::string args = trim_option_value(command + 10);
-    if (!args.empty()) {
-        depth = std::max(0, std::atoi(args.c_str()));
-    }
-
-    constexpr int kMaxVerifyNodes = 5000;
-    int visited_nodes = 0;
-    std::string error;
-    const bool ok = nnue_verify_tree(pos, depth, kMaxVerifyNodes, visited_nodes, error);
-
-    if (ok) {
-        std::cout << "info string NNUE verify ok depth " << depth
-                  << " nodes " << visited_nodes << "\n";
-    } else {
-        std::cout << "info string NNUE verify failed depth " << depth
-                  << " nodes " << visited_nodes
-                  << " reason " << error << "\n";
-    }
 }
 
 /*
@@ -663,21 +598,6 @@ void uci_loop(thrawn::Position* pos)
             else {
                 std::cout << "info string Unknown option " << optionName << std::endl;
             }
-        }
-
-        else if (strncmp(input, "nnuefenengine", 13) == 0)
-        {
-            uci_report_engine_nnue(input);
-        }
-
-        else if (strncmp(input, "nnuefen", 7) == 0)
-        {
-            uci_report_raw_nnue(input);
-        }
-
-        else if (strncmp(input, "nnueverify", 10) == 0)
-        {
-            uci_verify_nnue_search(input, pos);
         }
 
         else if (strncmp(input, "perft", 5) == 0)

@@ -117,11 +117,6 @@ int piece_value(int piece) {
     return PIECE_VALUES[piece % 6];
 }
 
-bool side_to_move_in_check(thrawn::Position* pos) {
-    const uint64_t king = pos->piece_bitboards[pos->colour_to_move == white ? K : k];
-    return is_square_under_attack(pos, get_lsb_index(king), pos->colour_to_move ^ 1);
-}
-
 // The 50-move rule draws only if the side to move is not already mated: mate
 // on the hundredth half-move still wins. Reached rarely enough that counting
 // the legal replies is free in practice.
@@ -2159,6 +2154,11 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
 }
 
 } // namespace
+
+bool side_to_move_in_check(const thrawn::Position* pos) {
+    const uint64_t king = pos->piece_bitboards[pos->colour_to_move == white ? K : k];
+    return is_square_under_attack(pos, get_lsb_index(king), pos->colour_to_move ^ 1);
+}
 
 int see_value(thrawn::Position* pos, int move) {
     return static_exchange_eval(pos, move);

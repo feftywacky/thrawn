@@ -22,9 +22,7 @@ using namespace std;
 // margin below is compared with what it produces. A tuning build can stretch
 // it, in percent of the scale the network file carries; the tuned value goes
 // back into the network file's header.
-#ifdef THRAWN_TUNE
-inline int NNUE_TUNE_SCALE_PERCENT = 100;
-#endif
+TUNABLE int NNUE_TUNE_SCALE_PERCENT = 100;
 
 // ----------------------------------------
 // Some constants used in the search

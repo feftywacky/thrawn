@@ -497,26 +497,22 @@ void search_position_threaded(thrawn::Position* rootPos, int maxDepth, int numTh
     }
 
     const std::size_t threadCount = static_cast<std::size_t>(numThreads);
-    if (searchPositions.size() > threadCount)
-        searchPositions.resize(threadCount);
-    while (searchPositions.size() < threadCount)
-        searchPositions.push_back(std::make_unique<thrawn::Position>());
-    std::vector<thrawn::Position*> positionCopies;
-    positionCopies.reserve(threadCount);
-    for (std::size_t i = 0; i < threadCount; i++) {
-        *searchPositions[i] = *rootPos;
-        positionCopies.push_back(searchPositions[i].get());
+    searchPositions.resize(threadCount);
+    for (auto& position : searchPositions) {
+        if (!position)
+            position = std::make_unique<thrawn::Position>();
+        *position = *rootPos;
     }
 
     if (numThreads == 1) {
-        smp_worker_thread_func(positionCopies[0], 0, maxDepth);
+        smp_worker_thread_func(searchPositions[0].get(), 0, maxDepth);
     }
     else {
 #if defined(_WIN32)
     std::vector<std::thread> workerPool;
     workerPool.reserve(numThreads);
     for (int i = 0; i < numThreads; i++) {
-        workerPool.emplace_back(smp_worker_thread_func, positionCopies[i], i, maxDepth);
+        workerPool.emplace_back(smp_worker_thread_func, searchPositions[i].get(), i, maxDepth);
     }
 
     for (int i = 0; i < numThreads; i++)
@@ -529,7 +525,7 @@ void search_position_threaded(thrawn::Position* rootPos, int maxDepth, int numTh
         int startedThreads = 0;
 
         for (int i = 0; i < numThreads; i++) {
-            contexts[i] = {positionCopies[i], i, maxDepth};
+            contexts[i] = {searchPositions[i].get(), i, maxDepth};
             if (!start_search_thread(workerPool[i], contexts[i])) {
                 stopped.store(1, std::memory_order_relaxed);
                 break;

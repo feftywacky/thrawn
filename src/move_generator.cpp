@@ -714,7 +714,6 @@ void make_null_move(thrawn::Position* pos, int ply)
 
     pos->colour_to_move ^= 1;
     pos->zobristKey ^= pos->colour_to_move_hashkey;
-    nnue_debug_check(pos);
 }
 
 void unmake_null_move(thrawn::Position* pos, int ply)

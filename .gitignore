@@ -22,7 +22,7 @@ build/
 *.DS_STORE
 
 *.nnue
-# The network this branch builds with by default
+# The default network
 !nn/chimaera-50b-s214.nnue
 
 # Local tuning binaries/books

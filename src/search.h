@@ -24,6 +24,8 @@ int quiescence(thrawn::Position* pos, ThreadData* td, int alpha, int beta);
 
 int isRepetition(thrawn::Position* pos);
 
+bool side_to_move_in_check(const thrawn::Position* pos);
+
 // Static exchange evaluation of `move` for the side making it, in piece values.
 int see_value(thrawn::Position* pos, int move);
 
