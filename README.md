@@ -11,8 +11,8 @@ Thrawn's ratings are tracked by [CCRL](https://computerchess.org.uk/ccrl/404/).
 | v3.2 | 3592 | 3524 | [thrawn-nn-2](https://github.com/feftywacky/thrawn-nnue/releases/tag/thrawn-nn-2) |
 | v3.1 | 3470 | 3396 | [thrawn-nn-2](https://github.com/feftywacky/thrawn-nnue/releases/tag/thrawn-nn-2) |
 | v3.0 | 2942 | - | [thrawn-nn-1](https://github.com/feftywacky/thrawn-nnue/releases/tag/thrawn-nn-1) |
-| v2.2 | ~2900 | - | Stockfish NNUE |
-| v2.0 | ~2800 | - | Stockfish NNUE |
+| v2.2 | ~2900 | - | Third-party NNUE |
+| v2.0 | ~2800 | - | Third-party NNUE |
 | v1.1 | 1898 | - | HCE |
 
 ## Getting Started
