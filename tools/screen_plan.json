@@ -1,7 +1,7 @@
 {
- "id": 7,
+ "id": 8,
  "mode": "switches",
- "commit": "3cfdc41764d0695dcd4c1fa21f34e570d4ec6da2",
+ "commit": "490b2e8d07d24fd8a0e370b96be97d57613fbeed",
  "tc": "8+0.8",
  "hash": 64,
  "on": [
@@ -13,7 +13,12 @@
   "SwCuckoo",
   "SwLmrKiller",
   "SwLmrContHist",
-  "SwRfpCorr"
+  "SwRfpCorr",
+  "SwEvalHistLite",
+  "SwImprovingBeta",
+  "SwMulticutScore",
+  "SwLmrZero",
+  "SwLmrTtPv"
  ],
  "off": [
   "SwEvalHist",
@@ -23,6 +28,11 @@
   "SwLmrMore",
   "SwNoKillers",
   "SwBadQuiets",
-  "SwEvalTt"
+  "SwEvalTt",
+  "SwLmrFrac",
+  "SwSmallProbcut",
+  "SwLmpBadCap",
+  "SwRootLmr",
+  "SwHindsight"
  ]
 }
