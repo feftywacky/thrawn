@@ -46,6 +46,12 @@
     X(LmrAllNode) X(LmrCutMore) X(LmrInCheck) X(LmrPassed) X(LmrEscape)        \
     X(ProbcutEval) X(MalusAll) X(ContInit) X(FiftyKey) X(PawnEndExt)           \
     X(QsChecks) X(SingularCutOne) X(LmpBadCap) X(CorrCap) X(AspScore)          \
+    /* sixth set */                                                            \
+    X(RfpThreat) X(RfpCalm) X(NmpThreat) X(IirUpper) X(Ldse) X(SingularCorr)   \
+    X(SingularQuiet) X(LmrSingular) X(LmrParentCount) X(LmrBadCap)             \
+    X(LmrHighEval) X(LmrContSign) X(LmrOppWorse) X(LmrUndo) X(LmrEndgame)      \
+    X(TtCutBlend) X(ProbcutBlend) X(BadCapFut) X(LmpTtPv) X(QsDeltaTt)         \
+    X(TrendTt) X(OrderUndo) X(OrderPassed) X(NullThreat)                       \
     /* moves every number a step up or down, see tune.cpp */                   \
     X(Vary)
 

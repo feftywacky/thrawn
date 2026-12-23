@@ -53,7 +53,7 @@ constexpr int SEARCH_CHECK_EXTENSION = 1;
 
 // History bonus/malus are linear in depth and capped well below the table
 // limit, so a single deep update cannot saturate an entry.
-constexpr int SEARCH_HISTORY_MAX = 16384;
+TUNABLE int SEARCH_HISTORY_MAX = 16384;
 TUNABLE int SEARCH_HISTORY_BONUS_DEPTH = 180;
 TUNABLE int SEARCH_HISTORY_BONUS_BIAS = 16;
 TUNABLE int SEARCH_HISTORY_BONUS_MAX = 1500;
@@ -122,7 +122,7 @@ TUNABLE int SEARCH_HISTORY_PRUNING_DEPTH_MARGIN = 5900;
 
 // LMR starts at the second move (fourth at the root) from depth 2 up.
 constexpr int SEARCH_LMR_FIRST_MOVE = 1;
-constexpr int SEARCH_LMR_ROOT_EXTRA_MOVES = 2;
+TUNABLE int SEARCH_LMR_ROOT_EXTRA_MOVES = 2;
 constexpr int SEARCH_LMR_MIN_DEPTH = 2;
 constexpr int SEARCH_LMR_CUT_NODE_REDUCTION = 2;
 TUNABLE int SEARCH_LMR_QUIET_HISTORY_DIVISOR = 10900;
@@ -221,6 +221,14 @@ TUNABLE int TUNE_STAND_PAT_BLEND = 50;     // percent of the stand pat, the rest
 TUNABLE int TUNE_CONT_PRUNE = 3400;
 TUNABLE int TUNE_VICTIM_CREDIT = 70;       // tenths
 TUNABLE int TUNE_ALPHA_RAISE = 2;          // plies
+TUNABLE int TUNE_LMP_FALLING = 50;         // percent of the count when not improving
+TUNABLE int TUNE_RFP_TREND = 100;          // percent of a depth step
+TUNABLE int TUNE_OLDER_PLY = 100;          // percent, the table two plies back in the score
+TUNABLE int TUNE_CORR_CLAMP = 256;
+TUNABLE int TUNE_FAIL_LOW_COUNT = 8;
+TUNABLE int TUNE_FAIL_LOW_EVAL = 50;
+TUNABLE int TUNE_FAIL_LOW_PREVIOUS = 40;
+TUNABLE int TUNE_FAIL_LOW_DEPTH = 5;
 
 // ----------------------------------------
 // Time management

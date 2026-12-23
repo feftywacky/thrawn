@@ -148,6 +148,8 @@ void ThreadData::resetThreadData() {
     singular_reply.fill(0);
     root_delta = 1;
     quiescence_entry = false;
+    cutoff_move.fill(0);
+    null_threat.fill(null_sq);
 
     follow_pv_flag = false;
     nmpMinPly = 0;
