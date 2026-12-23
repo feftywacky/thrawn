@@ -1,7 +1,7 @@
 {
- "id": 6,
+ "id": 7,
  "mode": "switches",
- "commit": "997e79ab77d98c41b2cd653d8e5b4b59faddbc3c",
+ "commit": "3cfdc41764d0695dcd4c1fa21f34e570d4ec6da2",
  "tc": "8+0.8",
  "hash": 64,
  "on": [
@@ -22,6 +22,7 @@
   "SwTtPvFailLow",
   "SwLmrMore",
   "SwNoKillers",
-  "SwBadQuiets"
+  "SwBadQuiets",
+  "SwEvalTt"
  ]
 }
