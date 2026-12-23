@@ -24,7 +24,7 @@ def setup():
     arch = "avx512" if "avx512_vnni" in open("/proc/cpuinfo").read() else "avx2"
     get(f"https://github.com/feftywacky/thrawn/releases/download/v3.3/thrawn-v3.3-linux-x64-{arch}", "thrawn-3.3", {"avx512": "ee3c0b25c4117a60", "avx2": "501d5d8d59597409"}[arch])
     os.chmod("thrawn-3.3", 0o755)
-    get("https://raw.githubusercontent.com/feftywacky/thrawn-nnue/e3b713ecb25724342126b359d2a4bcbb6974a694/results/spsa-10b-s214.json", "spsa.json", "948faa79f0339986")
+    get("https://raw.githubusercontent.com/feftywacky/thrawn-nnue/aba54e18d03e98820dce8295beda863b09d5119b/results/spsa-10b-s214.json", "spsa.json", "948faa79f0339986")
     for d, url, ref in (("new", "feftywacky/thrawn", "ae58e7eab1123d42d297f14beb945a0fa6b633d2"), ("fc", "Disservin/fastchess", "refs/tags/v1.8.3-alpha")):
         # By commit or tag, not by branch: a branch may be rewritten while the match runs.
         if not os.path.isdir(d): sh(f"git init -q {d} && git -C {d} fetch -q --depth 1 https://github.com/{url} {ref} && git -C {d} checkout -q FETCH_HEAD")
