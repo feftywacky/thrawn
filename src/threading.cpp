@@ -120,6 +120,8 @@ void ThreadData::clearHistory() {
     minor_correction_history = {};
     continuation_correction_history = {};
     continuation4_correction_history = {};
+    threat_correction_history = {};
+    material_correction_history = {};
     std::memset(&pawn_history, 0, sizeof(pawn_history));
     for (auto &row : counter_moves)
         row.fill(0);
@@ -150,6 +152,7 @@ void ThreadData::resetThreadData() {
     singular_reply.fill(0);
     root_delta = 1;
     quiescence_entry = false;
+    qs_depth = 0;
     cutoff_move.fill(0);
     null_threat.fill(null_sq);
 

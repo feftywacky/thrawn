@@ -60,6 +60,18 @@
     X(QsEvasionHist) X(LmrMainHist) X(EvalHistCont) X(KillerSafe)              \
     X(LmrKillerMore) X(IirDeep) X(HistPruneLmr) X(SeeCapLmr) X(GoodCapEqual)   \
     X(TtCutCapHist) X(SingularBonus)                                           \
+    /* eighth set: first what happens without an old rule, then new ones */    \
+    X(NoRazor) X(NoProbcut) X(NoHistPrune) X(NoPvFollow) X(NoLmrCounter)       \
+    X(NoLmrCheck) X(NoNmpWorsen) X(NoNmpImprove) X(NoCutTtPv) X(NoLmrPv)       \
+    X(NoLmrImprove) X(NoCapFut) X(NoSeeQuiet) X(NoTtEval) X(NoSingularTtPv)    \
+    X(NoKillerReset) X(FutKeep)                                                \
+    X(QsDeep) X(OldKiller) X(LmrFirstQuiet) X(LmpEval) X(FutTrend)             \
+    X(RfpMalus) X(NmpMalus) X(RazorBonus) X(LmrDeepPly) X(ProbcutFew)          \
+    X(ProbcutCut) X(LmrLowMalus) X(AllMalus) X(BonusFirst) X(CorrThreat)       \
+    X(CorrMat) X(LmpCut) X(CheckSeeTight) X(SkipUnder) X(NmpFail)              \
+    X(LmrRaised) X(LmrFirstTwo) X(HistPruneTrend) X(QsCheckSee)                \
+    X(Etc) X(QsTtMove) X(OneKiller) X(FirstReduce) X(SeePins)                  \
+    X(NoDepthOneHist) X(FailLowDeep)                                           \
     /* moves every number a step up or down, see tune.cpp */                   \
     X(Vary)
 

@@ -75,7 +75,7 @@ constexpr int SEARCH_CONTINUATION_HISTORY_DECAY_DENOMINATOR = 4;
 // Correction history is keyed on pawn structure, so entries generalize across
 // positions that share it. Applied as weight * entry / 512.
 constexpr int SEARCH_CORRECTION_HISTORY_SIZE = 16384;
-constexpr int SEARCH_CORRECTION_HISTORY_MAX = 1024;
+TUNABLE int SEARCH_CORRECTION_HISTORY_MAX = 1024;
 TUNABLE int SEARCH_CORRECTION_HISTORY_WEIGHT = 24;
 constexpr int SEARCH_CORRECTION_HISTORY_DEPTH_DIVISOR = 8;
 // Further tables share the pawn table's update rule, each keyed on a different
@@ -106,7 +106,7 @@ constexpr int SEARCH_NULL_MOVE_BASE_REDUCTION = 4;
 constexpr int SEARCH_NULL_MOVE_DEPTH_DIVISOR = 3;
 TUNABLE int SEARCH_NULL_MOVE_EVAL_DIVISOR = 120;
 TUNABLE int SEARCH_NULL_MOVE_EVAL_BONUS_MAX = 4;
-constexpr int SEARCH_NULL_MOVE_VERIFICATION_DEPTH = 16;
+TUNABLE int SEARCH_NULL_MOVE_VERIFICATION_DEPTH = 16;
 
 // Move-loop futility, keyed on the LMR-reduced depth rather than node depth.
 TUNABLE int SEARCH_FUTILITY_MAX_DEPTH = 10;
@@ -123,8 +123,8 @@ TUNABLE int SEARCH_HISTORY_PRUNING_DEPTH_MARGIN = 5900;
 // LMR starts at the second move (fourth at the root) from depth 2 up.
 constexpr int SEARCH_LMR_FIRST_MOVE = 1;
 TUNABLE int SEARCH_LMR_ROOT_EXTRA_MOVES = 2;
-constexpr int SEARCH_LMR_MIN_DEPTH = 2;
-constexpr int SEARCH_LMR_CUT_NODE_REDUCTION = 2;
+TUNABLE int SEARCH_LMR_MIN_DEPTH = 2;
+TUNABLE int SEARCH_LMR_CUT_NODE_REDUCTION = 2;
 TUNABLE int SEARCH_LMR_QUIET_HISTORY_DIVISOR = 13000;
 TUNABLE int SEARCH_LMR_CAPTURE_HISTORY_DIVISOR = 4096;
 TUNABLE int SEARCH_LMR_HISTORY_CAP = 5;
@@ -234,6 +234,17 @@ TUNABLE int TUNE_EVAL_HIST_OFFSET = 0;
 TUNABLE int TUNE_DEEPER_MARGIN = 25;
 TUNABLE int TUNE_SHALLOWER_MARGIN = 5;
 TUNABLE int TUNE_ALPHA_RAISE_MAX = 14;
+TUNABLE int TUNE_ATTACKER = 100;           // percent
+TUNABLE int TUNE_PROBCUT_SEE = 100;        // percent
+TUNABLE int TUNE_IMPROVING_BETA = 0;
+TUNABLE int TUNE_EVAL_HIST_SLOPE = 400;    // hundredths
+TUNABLE int TUNE_IMPROVING = 0;
+TUNABLE int TUNE_WORSENING = 0;
+TUNABLE int TUNE_CHECK_SAFE = -75;
+TUNABLE int TUNE_RAZOR_BASE = 0;
+TUNABLE int TUNE_RFP_BASE = 0;
+TUNABLE int TUNE_NMP_EVAL = 0;
+TUNABLE int TUNE_LMR_HISTORY_OFFSET = 0;
 
 // ----------------------------------------
 // Time management

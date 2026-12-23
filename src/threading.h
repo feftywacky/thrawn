@@ -92,6 +92,9 @@ public:
             std::array<std::array<int16_t, BOARD_SIZE>, HISTORY_SIZE>,
             BOARD_SIZE>,
         HISTORY_SIZE> continuation4_correction_history;
+    // Keyed on what is attacked, and on the pieces that are left.
+    std::array<std::array<int16_t, SEARCH_CORRECTION_HISTORY_SIZE>, 2> threat_correction_history;
+    std::array<std::array<int16_t, SEARCH_CORRECTION_HISTORY_SIZE>, 2> material_correction_history;
     std::array<std::array<int, BOARD_SIZE>, HISTORY_SIZE> counter_moves;
     // [pawn structure][piece][to]
     std::array<std::array<std::array<int16_t, BOARD_SIZE>, HISTORY_SIZE>, PAWN_HISTORY_SIZE>
@@ -121,6 +124,8 @@ public:
     std::array<int, MAX_DEPTH> null_threat;
     // Set for a quiescence search entered from the main search.
     bool quiescence_entry;
+    // How many plies of quiescence lie above the current node.
+    int qs_depth;
     // Width of the root window in progress.
     int root_delta;
 
