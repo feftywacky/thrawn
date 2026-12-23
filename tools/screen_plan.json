@@ -1,7 +1,7 @@
 {
- "id": 9,
+ "id": 10,
  "mode": "switches",
- "commit": "77366c026382b3bd84dc60676fd12c3a6699a742",
+ "commit": "385c7bc4d4c891a4d532bdd4d057955d7a4ec315",
  "tc": "8+0.8",
  "hash": 64,
  "on": [
@@ -18,7 +18,9 @@
   "SwImprovingBeta",
   "SwMulticutScore",
   "SwLmrZero",
-  "SwLmrTtPv"
+  "SwLmrTtPv",
+  "SwSingularHist",
+  "SwMalusDecay"
  ],
  "off": [
   "SwEvalHist",
@@ -38,6 +40,17 @@
   "SwPieceTo",
   "SwCapHistPrune",
   "SwExactBonus",
-  "SwRecapture"
+  "SwRecapture",
+  "SwRfpParentHist",
+  "SwSeeQuietHist",
+  "SwEvalHistCont",
+  "SwSingularEarly",
+  "SwCont6",
+  "SwCont4",
+  "SwGoodCheckExt",
+  "SwLmrCapture",
+  "SwLmrExtend",
+  "SwSingularTight",
+  "SwPawnHist"
  ]
 }
