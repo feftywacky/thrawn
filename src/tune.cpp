@@ -20,6 +20,7 @@ struct Tunable {
     double* real;
     int min;
     int max;
+    int step;  // how far "SwUp<name>" moves it, 0 for none
 
     int get() const {
         return value ? *value : static_cast<int>(std::lround(*real * 100.0));
@@ -33,43 +34,97 @@ struct Tunable {
 };
 
 const Tunable tunables[] = {
-    {"EvalScalePercent", &NNUE_TUNE_SCALE_PERCENT, nullptr, 50, 200},
-    {"AspirationWindow", &SEARCH_ASPIRATION_WINDOW_SIZE, nullptr, 4, 40},
-    {"RfpDepthMul", &SEARCH_REVERSE_FUTILITY_DEPTH_MUL, nullptr, 40, 160},
-    {"RfpMin", &SEARCH_REVERSE_FUTILITY_MIN, nullptr, 0, 80},
-    {"RazorDepthFactor", &SEARCH_RAZOR_DEPTH_FACTOR, nullptr, 150, 700},
-    {"NmpEvalDivisor", &SEARCH_NULL_MOVE_EVAL_DIVISOR, nullptr, 50, 300},
-    {"FutilityBase", &SEARCH_FUTILITY_BASE_MARGIN, nullptr, 60, 320},
-    {"FutilityDepthFactor", &SEARCH_FUTILITY_DEPTH_FACTOR, nullptr, 60, 320},
-    {"SingularDoubleMargin", &SEARCH_SINGULAR_DOUBLE_MARGIN, nullptr, 0, 50},
-    {"ProbcutMargin", &SEARCH_PROBCUT_MARGIN, nullptr, 80, 400},
-    {"ProbcutImprovingMargin", &SEARCH_PROBCUT_IMPROVING_MARGIN, nullptr, 0, 120},
-    {"QsDeltaMargin", &SEARCH_QSEARCH_DELTA_MARGIN, nullptr, 60, 320},
-    {"CaptureFutilityBase", &SEARCH_CAPTURE_FUTILITY_BASE, nullptr, 100, 460},
-    {"CaptureFutilityDepthFactor", &SEARCH_CAPTURE_FUTILITY_DEPTH_FACTOR, nullptr, 60, 300},
-    {"SeeCaptureMargin", &SEARCH_SEE_PRUNE_CAPTURE_MARGIN, nullptr, 40, 200},
-    {"SeeQuietMargin", &SEARCH_SEE_PRUNE_QUIET_MARGIN, nullptr, 5, 80},
-    {"QsSeeMargin", &SEARCH_QSEARCH_SEE_MARGIN, nullptr, -120, 40},
-    {"HistoryBonusDepth", &SEARCH_HISTORY_BONUS_DEPTH, nullptr, 80, 400},
-    {"HistoryBonusBias", &SEARCH_HISTORY_BONUS_BIAS, nullptr, -100, 200},
-    {"HistoryBonusMax", &SEARCH_HISTORY_BONUS_MAX, nullptr, 600, 3000},
-    {"HistoryMalusDepth", &SEARCH_HISTORY_MALUS_DEPTH, nullptr, 100, 520},
-    {"HistoryMalusBias", &SEARCH_HISTORY_MALUS_BIAS, nullptr, -200, 150},
-    {"HistoryMalusMax", &SEARCH_HISTORY_MALUS_MAX, nullptr, 800, 3800},
-    {"HistoryPruningMargin", &SEARCH_HISTORY_PRUNING_DEPTH_MARGIN, nullptr, 2500, 12000},
-    {"LmrQuietHistoryDivisor", &SEARCH_LMR_QUIET_HISTORY_DIVISOR, nullptr, 5000, 22000},
-    {"LmrCaptureHistoryDivisor", &SEARCH_LMR_CAPTURE_HISTORY_DIVISOR, nullptr, 2000, 8200},
-    {"CorrPawnWeight", &SEARCH_CORRECTION_HISTORY_WEIGHT, nullptr, 8, 60},
-    {"CorrNonpawnWeight", &SEARCH_NONPAWN_CORRECTION_WEIGHT, nullptr, 8, 60},
-    {"CorrMinorWeight", &SEARCH_MINOR_CORRECTION_WEIGHT, nullptr, 6, 50},
-    {"CorrContWeight", &SEARCH_CONT_CORRECTION_WEIGHT, nullptr, 4, 40},
-    {"FiftyMoveDivisor", &SEARCH_FIFTY_MOVE_DAMPING_DIVISOR, nullptr, 150, 400},
-    {"LmrBase100", nullptr, &SEARCH_LMR_TABLE_BASE, 40, 160},
-    {"LmrDivisor100", nullptr, &SEARCH_LMR_TABLE_DIVISOR, 200, 450},
-#define SWITCH_ROW(name) {"Sw" #name, &Sw##name, nullptr, 0, 3},
+    {"EvalScalePercent", &NNUE_TUNE_SCALE_PERCENT, nullptr, 50, 200, 8},
+    {"AspirationWindow", &SEARCH_ASPIRATION_WINDOW_SIZE, nullptr, 4, 40, 3},
+    {"RfpDepthMul", &SEARCH_REVERSE_FUTILITY_DEPTH_MUL, nullptr, 40, 160, 15},
+    {"RfpMin", &SEARCH_REVERSE_FUTILITY_MIN, nullptr, 0, 80, 12},
+    {"RazorDepthFactor", &SEARCH_RAZOR_DEPTH_FACTOR, nullptr, 150, 700, 80},
+    {"NmpEvalDivisor", &SEARCH_NULL_MOVE_EVAL_DIVISOR, nullptr, 50, 300, 30},
+    {"FutilityBase", &SEARCH_FUTILITY_BASE_MARGIN, nullptr, 60, 320, 40},
+    {"FutilityDepthFactor", &SEARCH_FUTILITY_DEPTH_FACTOR, nullptr, 60, 320, 35},
+    {"SingularDoubleMargin", &SEARCH_SINGULAR_DOUBLE_MARGIN, nullptr, 0, 50, 6},
+    {"ProbcutMargin", &SEARCH_PROBCUT_MARGIN, nullptr, 80, 400, 45},
+    {"ProbcutImprovingMargin", &SEARCH_PROBCUT_IMPROVING_MARGIN, nullptr, 0, 120, 25},
+    {"QsDeltaMargin", &SEARCH_QSEARCH_DELTA_MARGIN, nullptr, 60, 320, 45},
+    {"CaptureFutilityBase", &SEARCH_CAPTURE_FUTILITY_BASE, nullptr, 100, 460, 60},
+    {"CaptureFutilityDepthFactor", &SEARCH_CAPTURE_FUTILITY_DEPTH_FACTOR, nullptr, 60, 300, 40},
+    {"SeeCaptureMargin", &SEARCH_SEE_PRUNE_CAPTURE_MARGIN, nullptr, 40, 200, 25},
+    {"SeeQuietMargin", &SEARCH_SEE_PRUNE_QUIET_MARGIN, nullptr, 5, 80, 6},
+    {"QsSeeMargin", &SEARCH_QSEARCH_SEE_MARGIN, nullptr, -120, 40, 30},
+    {"HistoryBonusDepth", &SEARCH_HISTORY_BONUS_DEPTH, nullptr, 80, 400, 45},
+    {"HistoryBonusBias", &SEARCH_HISTORY_BONUS_BIAS, nullptr, -100, 200, 60},
+    {"HistoryBonusMax", &SEARCH_HISTORY_BONUS_MAX, nullptr, 600, 3000, 350},
+    {"HistoryMalusDepth", &SEARCH_HISTORY_MALUS_DEPTH, nullptr, 100, 520, 65},
+    {"HistoryMalusBias", &SEARCH_HISTORY_MALUS_BIAS, nullptr, -200, 150, 70},
+    {"HistoryMalusMax", &SEARCH_HISTORY_MALUS_MAX, nullptr, 800, 3800, 450},
+    {"HistoryPruningMargin", &SEARCH_HISTORY_PRUNING_DEPTH_MARGIN, nullptr, 2500, 12000, 1400},
+    {"LmrQuietHistoryDivisor", &SEARCH_LMR_QUIET_HISTORY_DIVISOR, nullptr, 5000, 22000, 2200},
+    {"LmrCaptureHistoryDivisor", &SEARCH_LMR_CAPTURE_HISTORY_DIVISOR, nullptr, 2000, 8200, 900},
+    {"CorrPawnWeight", &SEARCH_CORRECTION_HISTORY_WEIGHT, nullptr, 8, 60, 7},
+    {"CorrNonpawnWeight", &SEARCH_NONPAWN_CORRECTION_WEIGHT, nullptr, 8, 60, 7},
+    {"CorrMinorWeight", &SEARCH_MINOR_CORRECTION_WEIGHT, nullptr, 6, 50, 6},
+    {"CorrContWeight", &SEARCH_CONT_CORRECTION_WEIGHT, nullptr, 4, 40, 6},
+    {"FiftyMoveDivisor", &SEARCH_FIFTY_MOVE_DAMPING_DIVISOR, nullptr, 150, 400, 40},
+    {"LmrBase100", nullptr, &SEARCH_LMR_TABLE_BASE, 40, 160, 15},
+    {"LmrDivisor100", nullptr, &SEARCH_LMR_TABLE_DIVISOR, 200, 450, 30},
+    {"ThreatEscape", &SEARCH_THREAT_ESCAPE_BONUS, nullptr, 0, 150, 20},
+    {"ThreatEnter", &SEARCH_THREAT_ENTER_PENALTY, nullptr, 0, 150, 20},
+    {"RfpMaxDepth", &SEARCH_REVERSE_FUTILITY_MAX_DEPTH, nullptr, 4, 20, 3},
+    {"NmpEvalMax", &SEARCH_NULL_MOVE_EVAL_BONUS_MAX, nullptr, 1, 8, 1},
+    {"HistPruneMaxDepth", &SEARCH_HISTORY_PRUNING_MAX_DEPTH, nullptr, 2, 14, 1},
+    {"SingularTtDepth", &SEARCH_SINGULAR_EXTENSION_DEPTH_MARGIN, nullptr, 1, 6, 1},
+    {"ProbcutMinDepth", &SEARCH_PROBCUT_MIN_DEPTH, nullptr, 3, 9, 1},
+    {"ProbcutReduction", &SEARCH_PROBCUT_REDUCTION, nullptr, 1, 6, 1},
+    {"IirMinDepth", &SEARCH_IIR_MIN_DEPTH, nullptr, 2, 9, 1},
+    {"CapFutMaxDepth", &SEARCH_CAPTURE_FUTILITY_MAX_DEPTH, nullptr, 2, 14, 2},
+    {"SeeMaxDepth", &SEARCH_SEE_PRUNE_MAX_DEPTH, nullptr, 4, 20, 3},
+    {"FutMaxDepth", &SEARCH_FUTILITY_MAX_DEPTH, nullptr, 4, 20, 3},
+    {"AspMaxHighReduction", &SEARCH_ASPIRATION_MAX_FAIL_HIGH_REDUCTION, nullptr, 0, 6, 1},
+    {"NmpBase", &TUNE_NMP_BASE, nullptr, 200, 700, 40},
+    {"NmpDepth", &TUNE_NMP_DEPTH, nullptr, 50, 180, 12},
+    {"Lmp", &TUNE_LMP, nullptr, 40, 250, 20},
+    {"SingularMargin", &TUNE_SINGULAR_MARGIN, nullptr, 2, 48, 6},
+    {"ContBonus", &TUNE_CONT_BONUS, nullptr, 20, 200, 20},
+    {"ContDecay", &TUNE_CONT_DECAY, nullptr, 20, 150, 20},
+    {"FromTo", &TUNE_FROM_TO, nullptr, 50, 400, 50},
+    {"CorrRate", &TUNE_CORR_RATE, nullptr, 30, 300, 30},
+    {"Victim", &TUNE_VICTIM, nullptr, 20, 200, 25},
+    {"CaptureHistory", &TUNE_CAPTURE_HISTORY, nullptr, 20, 300, 35},
+    {"AspGrowth", &TUNE_ASPIRATION_GROWTH, nullptr, 300, 3000, 350},
+    {"TtAge", &TUNE_TT_AGE, nullptr, 1, 20, 3},
+#define SWITCH_ROW(name) {"Sw" #name, &Sw##name, nullptr, 0, 3, 0},
     SEARCH_SWITCHES(SWITCH_ROW)
 #undef SWITCH_ROW
 };
+
+constexpr std::size_t tunableCount = sizeof(tunables) / sizeof(tunables[0]);
+
+// While SwVary is on, every number with a step stands above its set value if
+// its SwUp switch is on and below it if not. A side playing with a random half
+// of the switches against a side playing with the other half then compares
+// every number raised with the same number lowered.
+struct Settings {
+    int value[tunableCount];
+    bool up[tunableCount] = {};
+
+    Settings() {
+        for (std::size_t i = 0; i < tunableCount; ++i)
+            value[i] = tunables[i].get();
+    }
+    void apply() const {
+        for (std::size_t i = 0; i < tunableCount; ++i) {
+            const Tunable& t = tunables[i];
+            if (t.step)
+                t.set(std::clamp(value[i] + (SwVary ? (up[i] ? t.step : -t.step) : 0), t.min, t.max));
+        }
+        tune_rebuild_tables();
+    }
+};
+
+Settings& settings() {
+    static Settings s;
+    return s;
+}
 
 bool same_name(const std::string& a, const char* b) {
     std::size_t i = 0;
@@ -84,19 +139,34 @@ bool same_name(const std::string& a, const char* b) {
 }  // namespace
 
 void tune_print_options() {
+    settings();
     for (const Tunable& t : tunables) {
         std::cout << "option name " << t.name << " type spin default " << t.get()
                   << " min " << t.min << " max " << t.max << "\n";
     }
+    for (const Tunable& t : tunables)
+        if (t.step)
+            std::cout << "option name SwUp" << t.name << " type spin default 0 min 0 max 1\n";
 }
 
 bool tune_set_option(const std::string& name, const std::string& value) {
-    for (const Tunable& t : tunables) {
-        if (!same_name(name, t.name))
+    Settings& set = settings();
+    const std::string raise = "swup";
+    const bool up = name.size() > raise.size() && same_name(name.substr(0, raise.size()), raise.c_str());
+    for (std::size_t i = 0; i < tunableCount; ++i) {
+        const Tunable& t = tunables[i];
+        if (!same_name(up ? name.substr(raise.size()) : name, t.name))
             continue;
-        if (!value.empty())
-            t.set(std::clamp(std::atoi(value.c_str()), t.min, t.max));
-        tune_rebuild_tables();
+        if (!value.empty()) {
+            const int v = std::atoi(value.c_str());
+            if (up)
+                set.up[i] = v != 0;
+            else if (t.step)
+                set.value[i] = std::clamp(v, t.min, t.max);
+            else
+                t.set(std::clamp(v, t.min, t.max));
+        }
+        set.apply();
         return true;
     }
     return false;

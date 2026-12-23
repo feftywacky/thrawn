@@ -106,8 +106,7 @@ int razor_margin(int depth) {
 int null_move_reduction(int depth, int static_eval, int beta,
                         const NodeContext& context) {
     const int eval_margin = std::max(0, static_eval - beta);
-    int reduction = SEARCH_NULL_MOVE_BASE_REDUCTION + (SwNmpDeeper ? 1 : 0) +
-                    depth / SEARCH_NULL_MOVE_DEPTH_DIVISOR;
+    int reduction = (TUNE_NMP_BASE + depth * TUNE_NMP_DEPTH / 3) / 100 + (SwNmpDeeper ? 1 : 0);
     reduction += std::min(SEARCH_NULL_MOVE_EVAL_BONUS_MAX,
                           eval_margin / SEARCH_NULL_MOVE_EVAL_DIVISOR);
     if (context.opponentWorsening)
@@ -130,7 +129,7 @@ int late_move_pruning_count(int depth, bool improving) {
     if (depth <= 0) {
         return 0;
     }
-    return std::max(1, (SEARCH_LATE_MOVE_PRUNING_BASE + depth * depth) / (improving ? 1 : 2));
+    return std::max(1, (100 * SEARCH_LATE_MOVE_PRUNING_BASE + TUNE_LMP * depth * depth) / 100 / (improving ? 1 : 2));
 }
 
 int probcut_margin(const NodeContext& context) {
@@ -302,8 +301,8 @@ void update_correction_history(ThreadData* td, thrawn::Position* pos, int static
         return;
     }
 
-    const int bonus = std::clamp((score - staticEval) * depth /
-                                     SEARCH_CORRECTION_HISTORY_DEPTH_DIVISOR,
+    const int bonus = std::clamp((score - staticEval) * depth * TUNE_CORR_RATE /
+                                     (100 * SEARCH_CORRECTION_HISTORY_DEPTH_DIVISOR),
                                  -SEARCH_CORRECTION_HISTORY_MAX / 4,
                                  SEARCH_CORRECTION_HISTORY_MAX / 4);
     auto update = [bonus](int16_t& entry) {
@@ -536,10 +535,6 @@ int static_exchange_eval(thrawn::Position* pos, int move) {
         occupancy &= ~(1ULL << from);
         captured_value = piece_value(attacker);
         side_to_move ^= 1;
-
-        if (std::max(-gains[depth - 1], gains[depth]) < 0) {
-            break;
-        }
     }
 
     while (depth > 0) {
@@ -648,7 +643,7 @@ int16_t& quiet_history_entry(ThreadData* td, int side, int ply, int move) {
 
 int quiet_history_score(ThreadData* td, int side, int ply, int move) {
     const int fromTo = quiet_history_entry(td, side, ply, move);
-    int score = 2 * fromTo + continuation_history_score(td, ply, move);
+    int score = fromTo * TUNE_FROM_TO / 100 + continuation_history_score(td, ply, move);
     if (SwPawnHist)
         score += td->pawn_history[td->pawn_index[ply]][get_move_piece(move)][get_move_target(move)];
     return score;
@@ -659,8 +654,7 @@ void update_continuation_history(ThreadData* td, int ply, int move, int bonus) {
     // ply does not change what the ply behind it receives.
     int weight = bonus;
     for (int back = 1; back <= SEARCH_CONTINUATION_HISTORY_PLIES;
-         ++back, weight = weight * SEARCH_CONTINUATION_HISTORY_DECAY_NUMERATOR /
-                          SEARCH_CONTINUATION_HISTORY_DECAY_DENOMINATOR) {
+         ++back, weight = weight * TUNE_CONT_DECAY / 100) {
         const int previousMove = previous_ply_move(td, ply, back);
         if (previousMove == 0) {
             continue;
@@ -701,8 +695,7 @@ void update_quiet_history(ThreadData* td, int side, int ply, int move, int bonus
         update_history_entry(td->low_ply_history[ply][get_move_source(move)][get_move_target(move)],
                              bonus);
     update_continuation_history(td, ply, move,
-                                bonus * SEARCH_CONTINUATION_HISTORY_NUMERATOR /
-                                    SEARCH_CONTINUATION_HISTORY_DENOMINATOR);
+                                bonus * TUNE_CONT_BONUS / 100);
 }
 
 template <typename MoveContainer>
@@ -1083,9 +1076,10 @@ int tactical_move_score(thrawn::Position* pos, ThreadData* td, int move) {
         const int target = capture_history_victim(pos, move);
 
         int score = SEARCH_TACTICAL_CAPTURE_BASE_SCORE +
-                    SEARCH_TACTICAL_VICTIM_MULTIPLIER * piece_value(target) -
+                    TUNE_VICTIM * piece_value(target) / 10 -
                     piece_value(get_move_piece(move)) / SEARCH_TACTICAL_ATTACKER_DIVISOR +
-                    capture_history_score(td, pos, move) / SEARCH_TACTICAL_CAPTURE_HISTORY_DIVISOR;
+                    capture_history_score(td, pos, move) * TUNE_CAPTURE_HISTORY /
+                        (100 * SEARCH_TACTICAL_CAPTURE_HISTORY_DIVISOR);
         if (promotedPiece == Q || promotedPiece == q)
             score += SEARCH_TACTICAL_QUEEN_PROMOTION_BONUS;
         else if (promotedPiece)
@@ -1886,7 +1880,8 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
             tt->store(pos, 0, 0, BOUND_NONE, 0, raw_static_eval, ttPv);
         const int correction = correction_value(td, pos);
         correctionSize = std::abs(correction);
-        static_eval = corrected_static_eval(pos, raw_static_eval, correction);
+        static_eval = corrected_static_eval(pos, raw_static_eval,
+                                            correction + td->optimism[pos->colour_to_move]);
     }
     else
     {
@@ -1915,6 +1910,10 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
                                  bonus);
             update_pawn_history(td, pos->ply - 1, previousMove, bonus);
         }
+        if (SwEvalHistLite && previousQuiet && !td->in_check_stack[pos->ply - 1])
+            update_history_entry(quiet_history_entry(td, pos->colour_to_move ^ 1, pos->ply - 1,
+                                                     previousMove),
+                                 std::clamp(-4 * swing, -400, 400));
         if (SwHindsight)
         {
             if (priorReduction >= 3 && !nodeContext.opponentWorsening)
@@ -1946,11 +1945,11 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
     }
 
     // Reverse futility pruning
-    if (!excludedNode && !inCheck && !ttPv &&
+    if (!excludedNode && !inCheck && (SwRfpTtPv ? !isPvNode : !ttPv) &&
         depth <= SEARCH_REVERSE_FUTILITY_MAX_DEPTH && eval >= beta &&
         !is_mate_score(beta) && !is_mate_score(eval) &&
         (!SwRfpTtMove || !ttMove || !is_quiet_move(ttMove)) &&
-        eval - reverse_futility_margin(depth, nodeContext) -
+        eval - reverse_futility_margin(depth, nodeContext) * (ttPv ? 3 : 2) / 2 -
                 (SwRfpCorr ? correctionSize / 2 : 0) >= beta)
     {
         return (eval + beta) / 2;
@@ -1968,6 +1967,7 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
         (!SwNmpMargin || static_eval >= beta + 150 - 10 * depth) &&
         !is_mate_score(beta) && !is_mate_score(eval))
     {
+        nnue_prepare_children(pos);
         pos->ply++;
         td->ply_moves[pos->ply - 1] = 0;
         pos->repetition_index++;
@@ -2126,6 +2126,8 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
             for (int line = 0; line < 12; ++line)
                 __builtin_prefetch(own + 64 * line, 0, 3);
         }
+    if (depth >= SEARCH_PREPARE_CHILDREN_MIN_DEPTH)
+        nnue_prepare_children(pos);
     const bool nodeFollowPv = td->follow_pv_flag;
     MovePicker movePicker(pos, td, ttMove, nodeFollowPv, all_moves, legality);
 
@@ -2259,7 +2261,7 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
             (ttFlag == BOUND_LOWER || ttFlag == BOUND_EXACT) &&
             !is_mate_score(ttScore))
         {
-            const int singularMargin = !SwSingularTight ? SEARCH_SINGULAR_BETA_DEPTH_MARGIN * depth
+            const int singularMargin = !SwSingularTight ? TUNE_SINGULAR_MARGIN * depth / 16
                                      : ttPv && !isPvNode ? 5 * depth / 4
                                                          : depth / 2;
             const int singularBeta =
@@ -2315,6 +2317,11 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
             else if (ttScore >= beta || cutNode)
                 extension = -SEARCH_SINGULAR_NEGATIVE_EXTENSION;
         }
+        // The main line takes back: see the exchange out.
+        if (SwRecapture && extension == 0 && isPvNode && captureMove && move_count == 1 && previousMove &&
+            get_is_capture_move(previousMove) && get_move_target(previousMove) == get_move_target(move) &&
+            pos->ply < 2 * td->root_depth)
+            extension = 1;
 
         pos->ply++;
         pos->repetition_index++;
@@ -2383,6 +2390,8 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
                     ++extra;
                 if (SwLmrTtPv && ttPv)
                     --extra;
+                if (SwLmrTtPvGood && ttPv && ttHit && ttDepth >= depth)
+                    --extra;
                 if (SwLmrNoTtMove && cutNode && !ttMove)
                     ++extra;
                 if (SwLmrCorr && correctionSize > 120)
@@ -2397,7 +2406,7 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
                     late_move_reduction(depth, move_count, isPvNode, ttPv, counterMove,
                                         childInCheck, captureMove, history + victimCredit,
                                         nodeContext, extra);
-                firstPassDepth = std::max(1, childDepth - reduction);
+                firstPassDepth = std::max(SwLmrZero && !isPvNode && !ttPv ? 0 : 1, childDepth - reduction);
                 td->reduction_stack[parentPly] = childDepth - firstPassDepth;
                 score = search_child(firstPassDepth, -alpha - 1, -alpha, true);
                 td->reduction_stack[parentPly] = 0;
@@ -2509,7 +2518,7 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
     // One bonus for the move that caused the cutoff, one malus for every move
     // that was tried and failed. Applying a bonus at each alpha raise instead
     // would reward moves that were later beaten.
-    if (hashFlag == BOUND_LOWER && bestMove)
+    if ((hashFlag == BOUND_LOWER || (SwExactBonus && hashFlag == BOUND_EXACT)) && bestMove)
     {
         const int bonusDepth = depth + (SwHighFailBonus && bestScore > beta + 50) +
                                (SwBonusEval && !inCheck && static_eval < beta - 50);
@@ -2521,12 +2530,13 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
 
             // Shift only a different move down, or both slots end up holding
             // the same killer and the second one is wasted.
-            if (td->killer_moves[0][parentPly] != bestMove)
+            if (hashFlag == BOUND_LOWER && td->killer_moves[0][parentPly] != bestMove)
             {
                 td->killer_moves[1][parentPly] = td->killer_moves[0][parentPly];
                 td->killer_moves[0][parentPly] = bestMove;
             }
-            update_counter_move(td, parentPly, bestMove);
+            if (hashFlag == BOUND_LOWER)
+                update_counter_move(td, parentPly, bestMove);
         }
         else
         {
@@ -2547,11 +2557,19 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
                            (!td->in_check_stack[parentPly - 1] &&
                             td->static_eval_stack[parentPly - 1] != no_hashmap_entry &&
                             bestScore <= -td->static_eval_stack[parentPly - 1] - 40);
-        const int bonus = history_bonus(depth) * weight / 2;
+        const int bonus = history_bonus(depth) * weight / (SwFailLowBig ? 1 : 2);
         update_history_entry(quiet_history_entry(td, parentSide ^ 1, parentPly - 1, previousMove),
                              bonus / 2);
         update_pawn_history(td, parentPly - 1, previousMove, bonus);
         update_continuation_history(td, parentPly - 1, previousMove, bonus);
+    }
+
+    else if (SwFailLowCap && hashFlag == BOUND_UPPER && previousMove &&
+             pos->undo_stack[parentPly].captured_piece >= 0)
+    {
+        update_history_entry(td->capture_history[get_move_piece(previousMove)][get_move_target(previousMove)]
+                                                [pos->undo_stack[parentPly].captured_piece],
+                             history_bonus(depth) * 3 / 4);
     }
 
     if (SwFailLowNoMove && hashFlag == BOUND_UPPER)
@@ -2655,7 +2673,8 @@ int quiescence(thrawn::Position* pos, ThreadData* td,
     if (!inCheck)
     {
         raw_static_eval = evaluate_static(pos, ttStaticEval, ttHit);
-        static_eval = corrected_static_eval(pos, raw_static_eval, correction_value(td, pos));
+        static_eval = corrected_static_eval(pos, raw_static_eval, correction_value(td, pos) +
+                                                                 td->optimism[pos->colour_to_move]);
         bestScore = static_eval;
         td->static_eval_stack[pos->ply] = static_eval;
         td->in_check_stack[pos->ply] = false;

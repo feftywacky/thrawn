@@ -83,12 +83,12 @@ constexpr int SEARCH_QUEEN_PROMOTION_SCORE = 10499;
 
 // Quiet ordering, per unit of the moving piece's value: moving a piece out of
 // an attack by a cheaper piece, or into one.
-constexpr int SEARCH_THREAT_ESCAPE_BONUS = 50;
-constexpr int SEARCH_THREAT_ENTER_PENALTY = 45;
+TUNABLE int SEARCH_THREAT_ESCAPE_BONUS = 50;
+TUNABLE int SEARCH_THREAT_ENTER_PENALTY = 45;
 
 // Reverse futility: margin scales with depth, one depth step cheaper when the
 // eval trend is with us. No lower depth bound beyond the floor.
-constexpr int SEARCH_REVERSE_FUTILITY_MAX_DEPTH = 11;
+TUNABLE int SEARCH_REVERSE_FUTILITY_MAX_DEPTH = 11;
 TUNABLE int SEARCH_REVERSE_FUTILITY_DEPTH_MUL = 87;
 TUNABLE int SEARCH_REVERSE_FUTILITY_MIN = 22;
 
@@ -100,11 +100,11 @@ constexpr int SEARCH_NULL_MOVE_MIN_DEPTH = 3;
 constexpr int SEARCH_NULL_MOVE_BASE_REDUCTION = 4;
 constexpr int SEARCH_NULL_MOVE_DEPTH_DIVISOR = 3;
 TUNABLE int SEARCH_NULL_MOVE_EVAL_DIVISOR = 120;
-constexpr int SEARCH_NULL_MOVE_EVAL_BONUS_MAX = 4;
+TUNABLE int SEARCH_NULL_MOVE_EVAL_BONUS_MAX = 4;
 constexpr int SEARCH_NULL_MOVE_VERIFICATION_DEPTH = 16;
 
 // Move-loop futility, keyed on the LMR-reduced depth rather than node depth.
-constexpr int SEARCH_FUTILITY_MAX_DEPTH = 10;
+TUNABLE int SEARCH_FUTILITY_MAX_DEPTH = 10;
 TUNABLE int SEARCH_FUTILITY_BASE_MARGIN = 159;
 TUNABLE int SEARCH_FUTILITY_DEPTH_FACTOR = 153;
 
@@ -112,7 +112,7 @@ TUNABLE int SEARCH_FUTILITY_DEPTH_FACTOR = 153;
 // The quadratic bounds its own reach, so no separate depth limit.
 constexpr int SEARCH_LATE_MOVE_PRUNING_BASE = 3;
 
-constexpr int SEARCH_HISTORY_PRUNING_MAX_DEPTH = 6;
+TUNABLE int SEARCH_HISTORY_PRUNING_MAX_DEPTH = 6;
 TUNABLE int SEARCH_HISTORY_PRUNING_DEPTH_MARGIN = 5900;
 
 // LMR starts at the second move (fourth at the root) from depth 2 up.
@@ -125,27 +125,31 @@ TUNABLE int SEARCH_LMR_CAPTURE_HISTORY_DIVISOR = 4096;
 constexpr int SEARCH_LMR_HISTORY_CAP = 5;
 
 constexpr int SEARCH_SINGULAR_EXTENSION_MIN_DEPTH = 6;
-constexpr int SEARCH_SINGULAR_EXTENSION_DEPTH_MARGIN = 3;
+TUNABLE int SEARCH_SINGULAR_EXTENSION_DEPTH_MARGIN = 3;
 constexpr int SEARCH_SINGULAR_BETA_DEPTH_MARGIN = 1;
 TUNABLE int SEARCH_SINGULAR_DOUBLE_MARGIN = 14;
 constexpr int SEARCH_SINGULAR_NEGATIVE_EXTENSION = 2;
 
-constexpr int SEARCH_PROBCUT_MIN_DEPTH = 5;
-constexpr int SEARCH_PROBCUT_REDUCTION = 3;
+TUNABLE int SEARCH_PROBCUT_MIN_DEPTH = 5;
+TUNABLE int SEARCH_PROBCUT_REDUCTION = 3;
 TUNABLE int SEARCH_PROBCUT_MARGIN = 190;
 TUNABLE int SEARCH_PROBCUT_IMPROVING_MARGIN = 40;
 constexpr int SEARCH_PROBCUT_SEE_MARGIN = 0;
 
 // Internal iterative reductions: with no TT move to guide ordering at a deep
 // node, reduce one ply so the cheaper search can seed the TT with a move.
-constexpr int SEARCH_IIR_MIN_DEPTH = 4;
+TUNABLE int SEARCH_IIR_MIN_DEPTH = 4;
 constexpr int SEARCH_IIR_REDUCTION = 1;
+
+// From this depth on a node searches enough moves that building its own
+// accumulators first saves more than it costs (nnue_prepare_children).
+constexpr int SEARCH_PREPARE_CHILDREN_MIN_DEPTH = 2;
 
 TUNABLE int SEARCH_QSEARCH_DELTA_MARGIN = 156;
 
 // Move-loop futility for captures (not checks): eval plus the victim still
 // cannot reach alpha.
-constexpr int SEARCH_CAPTURE_FUTILITY_MAX_DEPTH = 6;
+TUNABLE int SEARCH_CAPTURE_FUTILITY_MAX_DEPTH = 6;
 TUNABLE int SEARCH_CAPTURE_FUTILITY_BASE = 230;
 TUNABLE int SEARCH_CAPTURE_FUTILITY_DEPTH_FACTOR = 150;
 
@@ -155,10 +159,10 @@ TUNABLE int SEARCH_FIFTY_MOVE_DAMPING_DIVISOR = 220;
 
 // Aspiration: after a fail-high, the re-search runs up to this many plies
 // shallower than the iteration's depth.
-constexpr int SEARCH_ASPIRATION_MAX_FAIL_HIGH_REDUCTION = 3;
+TUNABLE int SEARCH_ASPIRATION_MAX_FAIL_HIGH_REDUCTION = 3;
 TUNABLE int SEARCH_QSEARCH_SEE_MARGIN = -32;
 
-constexpr int SEARCH_SEE_PRUNE_MAX_DEPTH = 10;
+TUNABLE int SEARCH_SEE_PRUNE_MAX_DEPTH = 10;
 TUNABLE int SEARCH_SEE_PRUNE_CAPTURE_MARGIN = 96;
 TUNABLE int SEARCH_SEE_PRUNE_QUIET_MARGIN = 21;
 
@@ -179,6 +183,21 @@ constexpr int SEARCH_BAD_CAPTURE_HISTORY_DIVISOR = 8;
 constexpr int SEARCH_BAD_CAPTURE_SEE_FLOOR = -2000;
 
 constexpr int SEARCH_SMP_VOTE_SCORE_OFFSET = 14;
+
+// Finer steps for constants that are small integers above; each default gives
+// exactly the integer formula.
+TUNABLE int TUNE_NMP_BASE = 400;           // hundredths of a ply
+TUNABLE int TUNE_NMP_DEPTH = 100;          // hundredths of a ply per three plies
+TUNABLE int TUNE_LMP = 100;                // percent of depth^2
+TUNABLE int TUNE_SINGULAR_MARGIN = 16;     // sixteenths per ply
+TUNABLE int TUNE_CONT_BONUS = 75;          // percent of the quiet bonus
+TUNABLE int TUNE_CONT_DECAY = 75;          // percent per ply further back
+TUNABLE int TUNE_FROM_TO = 200;            // percent, against the continuation tables
+TUNABLE int TUNE_CORR_RATE = 100;          // percent
+TUNABLE int TUNE_VICTIM = 80;              // tenths
+TUNABLE int TUNE_CAPTURE_HISTORY = 100;    // percent
+TUNABLE int TUNE_ASPIRATION_GROWTH = 1000; // 3000ths
+TUNABLE int TUNE_TT_AGE = 8;               // plies one search is worth
 
 // ----------------------------------------
 // Time management

@@ -311,6 +311,8 @@ void smp_worker_thread_func(thrawn::Position* pos, int threadID, int maxDepth)
     int best_move_stability = 0;
     int mate_stability = 0;
     int previous_best_move = 0;
+    int average_score = 0;
+    td->optimism = {0, 0};
 
     // Perform iterative deepening from depth 1 to maxDepth
     for (int curr_depth = 1; curr_depth <= maxDepth; curr_depth++)
@@ -320,6 +322,11 @@ void smp_worker_thread_func(thrawn::Position* pos, int threadID, int maxDepth)
         
         td->follow_pv_flag = true;
         td->root_depth = curr_depth;
+        if (SwOptimism && curr_depth > 4) {
+            const int lean = 60 * td->final_score / (std::abs(td->final_score) + 120);
+            td->optimism[pos->colour_to_move] = lean;
+            td->optimism[pos->colour_to_move ^ 1] = -lean;
+        }
 
         // For configured aspiration depths, derive the window from the previous score.
         const int threadCycle = std::max(1, SEARCH_ASPIRATION_THREAD_CYCLE);
@@ -327,8 +334,9 @@ void smp_worker_thread_func(thrawn::Position* pos, int threadID, int maxDepth)
                     (threadID % threadCycle) * SEARCH_ASPIRATION_THREAD_DELTA;
         if (curr_depth >= SEARCH_ASPIRATION_WINDOW_DEPTH)
         {
-            alpha = std::max(-mateVal, td->final_score - delta);
-            beta  = std::min(mateVal, td->final_score + delta);
+            const int centre = SwAspAvg ? average_score : td->final_score;
+            alpha = std::max(-mateVal, centre - delta);
+            beta  = std::min(mateVal, centre + delta);
         }
         else
         {
@@ -404,7 +412,7 @@ void smp_worker_thread_func(thrawn::Position* pos, int threadID, int maxDepth)
             }
 
             // Widen for the next pass. Capped so the growth cannot overflow.
-            delta = std::min(SEARCH_INFINITY, delta + delta / 3);
+            delta = std::min(SEARCH_INFINITY, delta + delta * TUNE_ASPIRATION_GROWTH / 3000);
         }
 
         if (!completed_iteration)
@@ -412,6 +420,8 @@ void smp_worker_thread_func(thrawn::Position* pos, int threadID, int maxDepth)
 
         td->final_depth = curr_depth;
         td->final_score = score;
+        average_score = curr_depth == 1 || std::abs(score) >= mateScore || std::abs(average_score) >= mateScore
+                            ? score : (score + average_score) / 2;
         td->root_moves = td->iteration_root_moves;
         td->final_bound = BOUND_NONE;
 

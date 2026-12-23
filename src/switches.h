@@ -31,7 +31,12 @@
     X(LmrCorr) X(RfpCorr) X(LmrEvalGap) X(LmrKiller) X(PvTtNoQs)               \
     X(SingularPvDouble) X(SingularEarly) X(IirPvMore) X(AspMid) X(CorrCont4)   \
     X(MalusDecay) X(RootOrder) X(NmpAll) X(BonusEval) X(HistPruneCont)         \
-    X(CapFutHist)
+    X(CapFutHist)                                                              \
+    /* third set */                                                            \
+    X(EvalHistLite) X(LmrZero) X(FailLowBig) X(FailLowCap) X(RfpTtPv)          \
+    X(Optimism) X(AspAvg) X(LmrTtPvGood) X(Recapture) X(ExactBonus)            \
+    /* moves every number a step up or down, see tune.cpp */                   \
+    X(Vary)
 
 #ifdef THRAWN_TUNE
 #define DECLARE_SWITCH(name) inline int Sw##name = 0;

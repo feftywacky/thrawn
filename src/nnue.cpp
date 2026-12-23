@@ -1451,6 +1451,19 @@ inline bool has_both_kings(const thrawn::Position* pos) {
     return pos->piece_bitboards[K] != 0 && pos->piece_bitboards[k] != 0;
 }
 
+// Brings the features and both accumulators of the current ply up to date.
+void materialize(thrawn::Position* pos, const Network& net) {
+    const int ply = pos->ply;
+    NnueState& state = pos->nnue_stack[static_cast<std::size_t>(ply)];
+    if (!state.features_ready) {
+        state.features = compute_features(pos);
+        state.features_ready = true;
+    }
+    for (int perspective = white; perspective <= black; ++perspective)
+        if (state.acc_ply[perspective] < 0)
+            update_accumulator(pos, ply, perspective, net);
+}
+
 int evaluate_position(thrawn::Position* pos, const Network& net, Trace* trace) {
     if (!has_both_kings(pos))
         return 0;
@@ -1592,6 +1605,12 @@ int nnue_evaluate(thrawn::Position* pos) {
     const int value = evaluate_position(pos, *net, nullptr);
     entry = (key & ~uint64_t{0xFFFF}) | static_cast<uint16_t>(value);
     return value;
+}
+
+void nnue_prepare_children(thrawn::Position* pos) {
+    const Network* net = current_network();
+    if (net != nullptr && has_both_kings(pos) && pos->ply >= 0 && pos->ply <= MAX_DEPTH)
+        materialize(pos, *net);
 }
 
 void nnue_on_null_move(thrawn::Position* pos, int child_ply) {

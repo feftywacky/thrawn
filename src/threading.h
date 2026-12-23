@@ -127,6 +127,9 @@ public:
     int final_depth;
     int final_score;
     int final_bound;
+    // [side to move] what the search adds to its evals because of how the
+    // previous iteration stands.
+    std::array<int, 2> optimism{0, 0};
     std::vector<RootMove> root_moves;
     std::vector<RootMove> iteration_root_moves;
 

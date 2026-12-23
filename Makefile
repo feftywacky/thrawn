@@ -69,6 +69,10 @@ else ifeq ($(TARGET),linux)
     # Partial-static: bundle libstdc++/libgcc so the binary runs on distros with
     # older GLIBCXX/libgcc than the build host (glibc itself stays dynamic).
     LDFLAGS += -static-libgcc -static-libstdc++
+    # Code at a fixed address reaches its tables directly. Most distributions
+    # default to position-independent executables, which are 2-3% slower here.
+    CXXFLAGS += -fno-pie
+    LDFLAGS  += -no-pie
 else
     OS_NAME    := macOS
     EXE_SUFFIX :=
@@ -143,14 +147,16 @@ endif
 # Architecture specific flags
 # -----------------------------------------------------------------------------
 ifeq ($(ARCH),native)
-    ifeq ($(ARCH_DETECTED),x86_64)
-        CPPFLAGS += -DUSE_AVX2
+    ifneq ($(filter x86_64 AMD64,$(ARCH_DETECTED)),)
+        # The AVX-512 kernels where this machine has the instructions they use.
+        ifneq ($(findstring __AVX512VNNI__,$(shell $(CXX) -march=native -dM -E -x c++ /dev/null)),)
+            CPPFLAGS += -DUSE_AVX512
+            DIST_TAG := x64-avx512
+        else
+            CPPFLAGS += -DUSE_AVX2
+            DIST_TAG := x64-avx2
+        endif
         ARCH_FLAGS += -march=native -mfma -mbmi -mbmi2 -mpopcnt
-        DIST_TAG := x64-avx2
-    else ifeq ($(ARCH_DETECTED),AMD64)
-        CPPFLAGS += -DUSE_AVX2
-        ARCH_FLAGS += -march=native -mfma -mbmi -mbmi2 -mpopcnt
-        DIST_TAG := x64-avx2
     else ifeq ($(ARCH_DETECTED),arm64)
         CPPFLAGS += -DUSE_NEON
         ARCH_FLAGS += -march=native
@@ -188,12 +194,16 @@ else
 endif
 
 # -----------------------------------------------------------------------------
-# PEXT bitboards (opt-in: `make PEXT=1`)
+# PEXT bitboards (`make PEXT=1` / `make PEXT=0`)
 # -----------------------------------------------------------------------------
 # Replaces magic-multiply slider indexing with the BMI2 PEXT instruction and
 # packed (fancy) attack tables. Recommended ONLY on Intel Haswell+ and AMD Zen3+
 # where PEXT is fast; it is microcoded/slow on pre-Zen3 AMD. On non-BMI2 targets
 # (e.g. arm64) a portable software-PEXT fallback is used (correct, but slow).
+# On by default for the AVX-512 kernels: every CPU that runs them has a fast one.
+ifneq ($(findstring USE_AVX512,$(CPPFLAGS)),)
+    PEXT ?= 1
+endif
 ifeq ($(PEXT),1)
     CPPFLAGS += -DUSE_PEXT
     ifneq ($(filter x86_64 AMD64,$(ARCH_DETECTED)),)

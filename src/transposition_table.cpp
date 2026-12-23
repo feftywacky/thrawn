@@ -54,7 +54,7 @@ int replacement_value(uint64_t data, int currentAge) {
 
     const int flag = packed_flag(data);
     const int exactBonus = flag == BOUND_EXACT ? 2 : 0;
-    return packed_depth(data) + exactBonus - 8 * relative_age(currentAge, packed_age(data));
+    return packed_depth(data) + exactBonus - TUNE_TT_AGE * relative_age(currentAge, packed_age(data));
 }
 
 int16_t encode_static_eval(int staticEval) {

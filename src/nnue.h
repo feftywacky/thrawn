@@ -34,6 +34,12 @@ void nnue_on_null_move(thrawn::Position* pos, int child_ply);
 // The board at ply 0 was replaced (new FEN, game move, new network).
 void nnue_refresh_root(thrawn::Position* pos);
 
+// Brings the accumulators of this position up to date without evaluating it.
+// A child's update starts from its nearest computed ancestor, so a node that
+// took its eval from a table does this before it searches several moves:
+// otherwise each of them pays for the way from further back again.
+void nnue_prepare_children(thrawn::Position* pos);
+
 // --- Diagnostics -----------------------------------------------------------
 
 // "eval <cp> | out <raw> | bucket <b> | nnz <n> | l1 <16 values>", computed
