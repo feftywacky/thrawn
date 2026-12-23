@@ -1,9 +1,27 @@
 {
-  "id": 2,
-  "mode": "switches",
-  "commit": "cef423e749cb9b394fa709a457487353797b0124",
-  "tc": "8+0.8",
-  "hash": 64,
-  "on": [],
-  "off": []
+ "id": 3,
+ "mode": "switches",
+ "commit": "316a95abb7a43192316c4b63994db7bb1bb35cf6",
+ "tc": "1+0.1",
+ "hash": 64,
+ "on": [
+  "SwVary",
+  "SwFailLowBonus",
+  "SwKeepTtMove",
+  "SwNoCheckExt",
+  "SwIirTtDepth",
+  "SwCuckoo",
+  "SwLmrKiller",
+  "SwLmrContHist",
+  "SwRfpCorr"
+ ],
+ "off": [
+  "SwEvalHist",
+  "SwPrevMalus",
+  "SwProbcutShallow",
+  "SwTtPvFailLow",
+  "SwLmrMore",
+  "SwNoKillers",
+  "SwBadQuiets"
+ ]
 }
