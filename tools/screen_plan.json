@@ -1,7 +1,7 @@
 {
- "id": 8,
+ "id": 9,
  "mode": "switches",
- "commit": "490b2e8d07d24fd8a0e370b96be97d57613fbeed",
+ "commit": "77366c026382b3bd84dc60676fd12c3a6699a742",
  "tc": "8+0.8",
  "hash": 64,
  "on": [
@@ -33,6 +33,11 @@
   "SwSmallProbcut",
   "SwLmpBadCap",
   "SwRootLmr",
-  "SwHindsight"
+  "SwHindsight",
+  "SwCorrCap",
+  "SwPieceTo",
+  "SwCapHistPrune",
+  "SwExactBonus",
+  "SwRecapture"
  ]
 }
