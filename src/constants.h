@@ -212,6 +212,15 @@ TUNABLE int TUNE_RFP_CORR = 50;            // percent of the correction
 TUNABLE int TUNE_CAPTURE_BONUS = 100;      // percent
 TUNABLE int TUNE_CAPTURE_MALUS = 100;      // percent
 TUNABLE int TUNE_SINGULAR_DEPTH = 50;      // percent
+TUNABLE int TUNE_TT_CUT_BONUS = 100;       // percent of the quiet bonus
+TUNABLE int TUNE_CHECK_BONUS = 8000;
+TUNABLE int TUNE_THREAT_BONUS = 5000;
+TUNABLE int TUNE_HIGH_BLEND = 100;         // hundredths of a ply that beta weighs
+TUNABLE int TUNE_RFP_BLEND = 50;           // percent of eval, the rest is beta
+TUNABLE int TUNE_STAND_PAT_BLEND = 50;     // percent of the stand pat, the rest is beta
+TUNABLE int TUNE_CONT_PRUNE = 3400;
+TUNABLE int TUNE_VICTIM_CREDIT = 70;       // tenths
+TUNABLE int TUNE_ALPHA_RAISE = 2;          // plies
 
 // ----------------------------------------
 // Time management

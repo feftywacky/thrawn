@@ -108,6 +108,10 @@ ThreadData::ThreadData() {
 void ThreadData::clearHistory() {
     quiet_history = {};
     continuation_history = {};
+    if (SwContInit) {
+        int16_t* entry = &continuation_history[0][0][0][0][0];
+        std::fill(entry, entry + sizeof(continuation_history) / sizeof(int16_t), static_cast<int16_t>(-500));
+    }
     capture_history = {};
     piece_to_history = {};
     correction_history = {};
@@ -143,6 +147,7 @@ void ThreadData::resetThreadData() {
     tt_pv_stack.fill(false);
     singular_reply.fill(0);
     root_delta = 1;
+    quiescence_entry = false;
 
     follow_pv_flag = false;
     nmpMinPly = 0;
@@ -334,7 +339,8 @@ void smp_worker_thread_func(thrawn::Position* pos, int threadID, int maxDepth)
         // For configured aspiration depths, derive the window from the previous score.
         const int threadCycle = std::max(1, SEARCH_ASPIRATION_THREAD_CYCLE);
         int delta = SEARCH_ASPIRATION_WINDOW_SIZE +
-                    (threadID % threadCycle) * SEARCH_ASPIRATION_THREAD_DELTA;
+                    (threadID % threadCycle) * SEARCH_ASPIRATION_THREAD_DELTA +
+                    (SwAspScore ? std::min(std::abs(td->final_score) / 25, 24) : 0);
         if (curr_depth >= SEARCH_ASPIRATION_WINDOW_DEPTH)
         {
             const int centre = SwAspAvg ? average_score : td->final_score;

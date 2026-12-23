@@ -40,6 +40,12 @@
     X(LmrTtScore) X(BonusTt) X(ThreatMake) X(LmrDelta) X(NoPvPrune)            \
     X(ContHistKind) X(LmrBadSee) X(TtRefresh) X(CapHistPrune) X(RazorVerify)   \
     X(PieceTo) X(QsCapHist)                                                    \
+    /* fifth set */                                                            \
+    X(FutHist) X(SeeQuietHist) X(OneReply) X(GoodCheckExt) X(LmrCapture)       \
+    X(BonusCount) X(RfpQuad) X(NmpBlend) X(NmpNoTtCap) X(IirAll)               \
+    X(LmrAllNode) X(LmrCutMore) X(LmrInCheck) X(LmrPassed) X(LmrEscape)        \
+    X(ProbcutEval) X(MalusAll) X(ContInit) X(FiftyKey) X(PawnEndExt)           \
+    X(QsChecks) X(SingularCutOne) X(LmpBadCap) X(CorrCap) X(AspScore)          \
     /* moves every number a step up or down, see tune.cpp */                   \
     X(Vary)
 

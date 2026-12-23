@@ -111,6 +111,8 @@ public:
     // The move that refuted a singular search at this ply.
     std::array<int, MAX_DEPTH> singular_reply;
     std::array<std::array<int16_t, BOARD_SIZE>, HISTORY_SIZE> piece_to_history;
+    // Set for a quiescence search entered from the main search.
+    bool quiescence_entry;
     // Width of the root window in progress.
     int root_delta;
 

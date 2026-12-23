@@ -101,6 +101,13 @@ bool update_static_eval_key(TTEntry& entry, uint64_t zobristKey, int staticEval)
     return true;
 }
 
+// Close to a draw by the 50-move rule the same position is not worth the same.
+uint64_t table_key(const thrawn::Position* pos) {
+    if (!SwFiftyKey || pos->fifty_move < 20)
+        return pos->zobristKey;
+    return pos->zobristKey ^ (static_cast<uint64_t>((pos->fifty_move - 12) / 8) * 0x9E3779B97F4A7C15ULL);
+}
+
 void* aligned_alloc_bytes(std::size_t bytes, std::size_t alignment) {
 #if defined(_WIN32)
     return _aligned_malloc(bytes, alignment);
@@ -327,7 +334,7 @@ bool TranspositionTable::probe(const thrawn::Position* pos, int& depth,
     if (!table || numClusters == 0)
         return false;
 
-    const TTCluster& cluster = table[clusterIndex(pos->zobristKey)];
+    const TTCluster& cluster = table[clusterIndex(table_key(pos))];
 
     for (int i = 0; i < TT_CLUSTER_SIZE; i++)
     {
@@ -337,7 +344,7 @@ bool TranspositionTable::probe(const thrawn::Position* pos, int& depth,
             continue;
 
         const uint64_t entry_key = entry.smp_key.load(TTRelaxed);
-        if (!key_matches(entry_key, pos->zobristKey, entry_data))
+        if (!key_matches(entry_key, table_key(pos), entry_data))
             continue;
 
         depth = extractTTDepth(entry_data);
@@ -364,7 +371,7 @@ void TranspositionTable::store(const thrawn::Position* pos, int depth, int score
     if (!table || numClusters == 0)
         return;
 
-    TTCluster& cluster = table[clusterIndex(pos->zobristKey)];
+    TTCluster& cluster = table[clusterIndex(table_key(pos))];
     TTEntry* replace = &cluster.entries[0];
     uint64_t replace_data = 0;
     uint64_t replace_key = 0;
@@ -377,7 +384,7 @@ void TranspositionTable::store(const thrawn::Position* pos, int depth, int score
         TTEntry& candidate = cluster.entries[i];
         const uint64_t old_data = candidate.smp_data.load(TTRelaxed);
         const uint64_t old_key = candidate.smp_key.load(TTRelaxed);
-        const bool samePosition = old_data != 0 && key_matches(old_key, pos->zobristKey, old_data);
+        const bool samePosition = old_data != 0 && key_matches(old_key, table_key(pos), old_data);
 
         if (samePosition)
         {
@@ -388,7 +395,7 @@ void TranspositionTable::store(const thrawn::Position* pos, int depth, int score
                 {
                     const uint64_t data = (old_data & ~(static_cast<uint64_t>(TTAgeMask) << TTAgeShift)) |
                                           (static_cast<uint64_t>(current) << TTAgeShift);
-                    const uint64_t key = encode_key(pos->zobristKey, data,
+                    const uint64_t key = encode_key(table_key(pos), data,
                                                     staticEval != no_hashmap_entry ? staticEval
                                                                                    : decode_static_eval(old_key));
                     candidate.smp_data.store(data, TTRelaxed);
@@ -396,7 +403,7 @@ void TranspositionTable::store(const thrawn::Position* pos, int depth, int score
                     return;
                 }
                 if (staticEval != no_hashmap_entry)
-                    update_static_eval_key(candidate, pos->zobristKey, staticEval);
+                    update_static_eval_key(candidate, table_key(pos), staticEval);
                 return;
             }
 
@@ -437,7 +444,7 @@ void TranspositionTable::store(const thrawn::Position* pos, int depth, int score
     else if (replacingSamePosition)
         eval_to_store = decode_static_eval(replace_key);
     
-    const uint64_t key = encode_key(pos->zobristKey, data, eval_to_store);
+    const uint64_t key = encode_key(table_key(pos), data, eval_to_store);
     // Publish data first, then the tag derived from it. A reader that catches
     // the pair half-written sees a tag that does not match and skips the entry.
     replace->smp_data.store(data, TTRelaxed);
@@ -449,14 +456,14 @@ void TranspositionTable::storeStaticEval(const thrawn::Position* pos, int static
     if (!table || numClusters == 0 || staticEval == no_hashmap_entry)
         return;
 
-    TTCluster& cluster = table[clusterIndex(pos->zobristKey)];
+    TTCluster& cluster = table[clusterIndex(table_key(pos))];
 
     for (int i = 0; i < TT_CLUSTER_SIZE; i++)
     {
         TTEntry& entry = cluster.entries[i];
         if (entry.smp_data.load(TTRelaxed) == 0)
             continue;
-        if (update_static_eval_key(entry, pos->zobristKey, staticEval))
+        if (update_static_eval_key(entry, table_key(pos), staticEval))
             return;
     }
 }
