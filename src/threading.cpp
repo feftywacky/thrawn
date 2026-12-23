@@ -114,6 +114,7 @@ void ThreadData::clearHistory() {
     }
     capture_history = {};
     piece_to_history = {};
+    table_move_history = 0;
     correction_history = {};
     nonpawn_correction_history = {};
     minor_correction_history = {};
@@ -142,6 +143,7 @@ void ThreadData::resetThreadData() {
     }
     pawn_index.fill(0);
     move_count_stack.fill(0);
+    history_stack.fill(0);
     reduction_stack.fill(0);
     cutoff_count.fill(0);
     tt_pv_stack.fill(false);

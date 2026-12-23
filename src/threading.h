@@ -105,6 +105,10 @@ public:
     std::array<ThreatInfo, MAX_DEPTH> threats;
     std::array<int, MAX_DEPTH> pawn_index;
     std::array<int, MAX_DEPTH> move_count_stack;
+    // History of the quiet move played at each ply, 0 for any other.
+    std::array<int, MAX_DEPTH> history_stack;
+    // How well table moves have done lately.
+    int16_t table_move_history;
     std::array<int, MAX_DEPTH> reduction_stack;
     std::array<int, MAX_DEPTH + 4> cutoff_count;
     std::array<bool, MAX_DEPTH> tt_pv_stack;

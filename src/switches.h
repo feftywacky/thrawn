@@ -52,6 +52,14 @@
     X(LmrHighEval) X(LmrContSign) X(LmrOppWorse) X(LmrUndo) X(LmrEndgame)      \
     X(TtCutBlend) X(ProbcutBlend) X(BadCapFut) X(LmpTtPv) X(QsDeltaTt)         \
     X(TrendTt) X(OrderUndo) X(OrderPassed) X(NullThreat)                       \
+    /* seventh set */                                                          \
+    X(QsDeltaSee) X(CapFutSee) X(TtShallowLow) X(HindsightUp) X(HindsightDown) \
+    X(SingularTtPv) X(LmrTrend) X(FutStatic) X(LmrSearched) X(RecaptureOrder)  \
+    X(IirNoPv) X(TtVerify) X(LmpHistory) X(TtMoveMalus) X(SingularTtHist)      \
+    X(RfpParentHist) X(LmrHistDiff) X(PvTtCut) X(TtLowBonus) X(ProbcutHist)    \
+    X(QsEvasionHist) X(LmrMainHist) X(EvalHistCont) X(KillerSafe)              \
+    X(LmrKillerMore) X(IirDeep) X(HistPruneLmr) X(SeeCapLmr) X(GoodCapEqual)   \
+    X(TtCutCapHist) X(SingularBonus)                                           \
     /* moves every number a step up or down, see tune.cpp */                   \
     X(Vary)
 
