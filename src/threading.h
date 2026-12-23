@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <array>
+#include <cstdint>
 #include <utility>
 #include <vector>
 #include "position.h"
@@ -18,6 +19,15 @@ extern std::atomic<int> main_completed_depth;
 // term; reset on "ucinewgame".
 extern int previous_root_score;
 constexpr int TM_SCORE_UNKNOWN = SEARCH_INFINITY;
+
+// Node budgets for the main thread, 0 = none. `soft` stops iterative deepening
+// once a completed iteration has spent that many nodes; `hard` aborts the
+// search wherever it is (but never before depth 1 has completed, so there is
+// always a searched move). Used by datagen, which has no clock.
+extern std::uint64_t search_soft_nodes;
+extern std::uint64_t search_hard_nodes;
+// Suppresses every "info"/"bestmove" line and the stdin poll during search.
+extern bool search_silent;
 
 // Squares the side not to move attacks, split by attacker class so move
 // ordering can tell a piece attacked by something cheaper than itself.

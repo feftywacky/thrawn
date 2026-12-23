@@ -22,6 +22,8 @@ build/
 *.DS_STORE
 
 *.nnue
+# The default network
+!nn/chimaera-50b-s214.nnue
 
 # Local tuning binaries/books
 tools/Thrawn
@@ -33,3 +35,6 @@ tools/*.pgn
 
 # Local notes and working documents (not part of the distribution)
 notes/
+
+# fastchess leaves its settings in the directory it runs in
+/config.json

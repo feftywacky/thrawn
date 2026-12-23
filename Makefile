@@ -10,6 +10,13 @@ CXXFLAGS := -std=c++17 -Wall -Wextra -MMD -MP
 CPPFLAGS :=
 LDFLAGS  :=
 
+# make TUNE=1: the search constants marked TUNABLE become UCI options for a
+# parameter tuner (src/tune.h). Objects sit beside the sources, so `make clean`
+# when switching between a tuning build and a normal one.
+ifeq ($(TUNE),1)
+    CPPFLAGS += -DTHRAWN_TUNE
+endif
+
 ###############################################################################
 # Host detection (the machine running make) -> RM / RMDIR / MKDIR / default TARGET
 ###############################################################################
@@ -83,13 +90,13 @@ DEPS    := $(OBJECTS:.o=.d)
 #   src/nnue_embedded_data.S) so the engine works standalone without a .nnue
 #   file sitting next to the executable. Override with:
 #     make NNUE_FILE=/path/to/other.nnue
+#   The network must be in the Chimaera format (thrawn-nnue/docs/
+#   chimaera_spec.md).
 ###############################################################################
-NNUE_FILE ?= $(abspath nn/thrawn-nn-2.nnue)
+NNUE_FILE ?= $(abspath nn/chimaera-50b-s214.nnue)
+# Surfaced in UCI info strings (e.g. "Loaded embedded default NNUE (chimaera-50b-s214)").
 NNUE_NAME := $(basename $(notdir $(NNUE_FILE)))
 EMBED_OBJ := src/nnue_embedded_data.o
-
-# Surfaced in UCI info strings (e.g. "Loaded embedded default NNUE (thrawn-nn-2)").
-CPPFLAGS += -DNNUE_EMBED_NAME='"$(NNUE_NAME)"'
 
 # Skip this check for clean/distclean, which don't need the net present.
 ifeq ($(filter clean distclean,$(MAKECMDGOALS)),)
@@ -238,8 +245,16 @@ $(BUILD_DIR):
 # to a pure data/.incbin translation unit; ARCH_FLAGS is included only so the
 # object's target-platform version metadata (e.g. -mmacosx-version-min) matches
 # the rest of the build and avoids a linker version-mismatch warning.
-$(EMBED_OBJ): src/nnue_embedded_data.S $(NNUE_FILE)
-	$(CXX) $(CPPFLAGS) -DNNUE_EMBED_PATH='"$(NNUE_FILE)"' $(ARCH_FLAGS) -c -o $@ $<
+#
+# Assembled on every build (FORCE). make compares timestamps, so it cannot see
+# that NNUE_FILE now names a different file when that file is older than the
+# object, and the binary would silently keep the previous network. The
+# network's name lives in the same object, so the name the engine reports is
+# always the name of the weights it carries.
+.PHONY: FORCE
+FORCE:
+$(EMBED_OBJ): src/nnue_embedded_data.S $(NNUE_FILE) FORCE
+	$(CXX) $(CPPFLAGS) -DNNUE_EMBED_PATH='"$(NNUE_FILE)"' -DNNUE_EMBED_NAME='"$(NNUE_NAME)"' $(ARCH_FLAGS) -c -o $@ $<
 
 # clean removes only intermediates (objects/deps), never the build/ artifacts, so
 # `release` can accumulate all five binaries across successive arch builds.

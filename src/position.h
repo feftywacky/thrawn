@@ -10,71 +10,89 @@
 
 namespace thrawn {
 
-// Latest trainer export: HalfKAv2_hm (see kCurrentVersion in nnue.cpp).
-constexpr int NNUE_INPUT_FEATURES = 22528;
-constexpr int NNUE_PS_NB = 11 * 64;
-constexpr int NNUE_ACCUMULATOR_SIZE = 1024;
-constexpr int NNUE_FT_SIZE = NNUE_ACCUMULATOR_SIZE;
-constexpr int NNUE_HIDDEN_SIZE = 31;
-constexpr int NNUE_FORWARD_SIZE = 1;
-constexpr int NNUE_FC0_OUTPUT_SIZE = NNUE_HIDDEN_SIZE + NNUE_FORWARD_SIZE;
-constexpr int NNUE_FC1_INPUT_SIZE = NNUE_HIDDEN_SIZE * 2;
-constexpr int NNUE_FC1_OUTPUT_SIZE = 32;
+// Chimaera network dimensions the position state depends on. The rest of the
+// architecture lives in nnue.cpp; the format contract is
+// thrawn-nnue/docs/chimaera_spec.md.
+constexpr int NNUE_ACC_SIZE = 768;                   // accumulator width per perspective
+constexpr int NNUE_HALF_SIZE = NNUE_ACC_SIZE / 2;    // pairwise output per perspective
+constexpr int NNUE_TENSION_PLANES = 3;               // lesser, hanging, pinned
+constexpr int NNUE_KING_KEYS = 16;                   // king bucket x horizontal mirror
+constexpr int NNUE_PK_CACHE_SIZE = 4096;             // pawn encoder cache entries
 constexpr int NNUE_SIMD_ALIGNMENT = 64;
 
-static_assert(NNUE_ACCUMULATOR_SIZE % 8 == 0, "NNUE accumulator must fit NEON lanes");
-static_assert(NNUE_ACCUMULATOR_SIZE % 16 == 0, "NNUE accumulator must fit AVX2 lanes");
-static_assert(NNUE_INPUT_FEATURES == 32 * NNUE_PS_NB, "HalfKAv2_hm feature count mismatch");
+static_assert((NNUE_PK_CACHE_SIZE & (NNUE_PK_CACHE_SIZE - 1)) == 0, "cache size must be a power of two");
 
-// One piece change made by the move into a ply (piece removed from or added to
-// a square). Castling is the largest move: king and rook each removed + added.
-struct NnueDirtyPiece {
-    int8_t piece = 0;
-    int8_t square = 0;
-    bool add = false;
+// Everything an accumulator encodes, independent of perspective: where the
+// pieces are and which of them carry each tension flag. Accumulators are
+// updated by diffing two of these, so any two positions with the same king
+// bucket can be bridged - one ply apart, several plies apart, or a cached
+// position from another branch.
+struct NnueFeatures {
+    std::array<uint64_t, 12> pieces;
+    std::array<uint64_t, NNUE_TENSION_PLANES> tension;
+    std::array<int8_t, 64> board;  // piece on each square, -1 when empty
 };
-constexpr int NNUE_MAX_DIRTY_PIECES = 4;
 
-// Per-ply NNUE state. Accumulators are updated lazily: make_move only records
-// the move's piece changes in `dirty`, and an accumulator is materialized (by
-// replaying dirty pieces forward from the nearest computed ancestor, or by a
-// cached refresh after a king move) only when a node is actually evaluated.
+// Per-ply NNUE state. make_move only marks a ply as not computed; an
+// accumulator is materialized when a node is actually evaluated, from the
+// nearest computed ancestor or from the refresh cache.
 struct alignas(NNUE_SIMD_ALIGNMENT) NnueState {
-    alignas(NNUE_SIMD_ALIGNMENT) std::array<int16_t, NNUE_ACCUMULATOR_SIZE> white_acc{};
-    alignas(NNUE_SIMD_ALIGNMENT) std::array<int16_t, NNUE_ACCUMULATOR_SIZE> black_acc{};
+    // [perspective]: white's view, black's view.
+    alignas(NNUE_SIMD_ALIGNMENT) std::array<std::array<int16_t, NNUE_ACC_SIZE>, 2> acc;
+    NnueFeatures features;
     // Per perspective: the ply whose buffer holds this ply's accumulator - this
-    // ply itself once computed, an ancestor when nothing changed for that
-    // perspective (null move) - or -1 while it has not been computed yet.
-    int8_t white_acc_ply = -1;
-    int8_t black_acc_ply = -1;
-    uint8_t dirty_count = 0;
-    std::array<NnueDirtyPiece, NNUE_MAX_DIRTY_PIECES> dirty{};
-    bool valid = false;
+    // ply once computed, an ancestor when nothing changed for that perspective
+    // (a null move) - or -1 while it has not been computed.
+    std::array<int8_t, 2> acc_ply{{-1, -1}};
+    // `features` describes this ply's position. Implied by acc_ply >= 0.
+    bool features_ready = false;
+
+    void invalidate() {
+        acc_ply = {-1, -1};
+        features_ready = false;
+    }
 };
 
-// Accumulator refresh cache. One entry per perspective per king
-// square: HalfKAv2_hm features depend only on (perspective, king bucket, king
-// file half), and every king square maps to a distinct (bucket, half) pair, so
-// the king square is an exact key. Each entry holds an accumulator together with
-// the piece bitboards it was built from; a refresh diffs those against the live
-// board and applies only the add/sub deltas. `generation` ties the entry to the
-// network it was built with (0 = never built), so a (re)load invalidates it.
+// Accumulator refresh cache: one entry per perspective per king key. The
+// piece-square block depends on the perspective's king only through its bucket
+// and mirror, so that pair is an exact key. Each entry holds an accumulator and
+// the features it was built from; a refresh diffs those against the live
+// position and applies only the changes. `generation` ties the entry to the
+// network it was built with (0 = never built).
 struct alignas(NNUE_SIMD_ALIGNMENT) NnueRefreshEntry {
-    alignas(NNUE_SIMD_ALIGNMENT) std::array<int16_t, NNUE_ACCUMULATOR_SIZE> acc;
-    std::array<uint64_t, 12> bitboards;
+    alignas(NNUE_SIMD_ALIGNMENT) std::array<int16_t, NNUE_ACC_SIZE> acc;
+    NnueFeatures features;
     uint32_t generation;
 };
 
 struct NnueRefreshCache {
-    std::array<std::array<NnueRefreshEntry, BOARD_SIZE>, 2> entries;  // [white_perspective][king_sq]
+    std::array<std::array<NnueRefreshEntry, NNUE_KING_KEYS>, 2> entries;  // [perspective][king key]
+};
+
+// Pawn encoder cache. The encoder's output depends only on the pawns, the
+// perspective and which wing each king is on, so it is computed once per such
+// configuration and reused. Entries are matched on the exact configuration,
+// never on a hash alone.
+struct alignas(NNUE_SIMD_ALIGNMENT) NnuePkEntry {
+    alignas(NNUE_SIMD_ALIGNMENT) std::array<int16_t, NNUE_HALF_SIZE> embedding;
+    uint64_t white_pawns;
+    uint64_t black_pawns;
+    uint32_t context;      // perspective, mirror and king zones
+    uint32_t generation;   // 0 = empty
+};
+
+struct NnuePkCache {
+    std::array<NnuePkEntry, NNUE_PK_CACHE_SIZE> entries;
+    uint64_t probes;
+    uint64_t misses;
 };
 
 class NnueStack {
 public:
     NnueStack();
-    // Copies carry the accumulator stack but start with a cold refresh cache:
-    // the cache is a pure speed-up (entries are exact for their bitboards), so a
-    // fresh one is always correct, and each search thread owns its own.
+    // Copies carry the accumulator stack but start with cold caches: both are
+    // pure speed-ups (entries are exact for what they key on), so fresh ones
+    // are always correct, and each search thread owns its own.
     NnueStack(const NnueStack& other);
     NnueStack& operator=(const NnueStack& other);
     NnueStack(NnueStack&& other) noexcept = default;
@@ -86,10 +104,15 @@ public:
     void copy_up_to(const NnueStack& other, int ply);
 
     NnueRefreshCache& refresh_cache() { return *cache; }
+    // Allocated on first use: scratch positions that never evaluate do not pay
+    // for it.
+    NnuePkCache& pk_cache();
+    const NnuePkCache* pk_cache_if_allocated() const { return pawn_king.get(); }
 
 private:
     std::unique_ptr<std::array<NnueState, MAX_DEPTH + 1>> states;
     std::unique_ptr<NnueRefreshCache> cache;
+    std::unique_ptr<NnuePkCache> pawn_king;
 };
 
 // Holds the irreversible state and capture delta needed to unmake one move.

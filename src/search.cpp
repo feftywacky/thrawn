@@ -1,4 +1,5 @@
 #include "search.h"
+#include "tune.h"
 #include "evaluation.h"
 #include "move_generator.h"
 #include "move_helpers.h"
@@ -16,6 +17,7 @@
 #include <type_traits>
 
 std::atomic<uint64_t> total_nodes(0);
+void (*static_eval_observer)(thrawn::Position* pos, int value) = nullptr;
 
 namespace {
 
@@ -45,8 +47,14 @@ LmrTable build_lmr_table() {
     return table;
 }
 
+#ifdef THRAWN_TUNE
+// A tuning build rebuilds the table when a tunable is set, which happens
+// between searches only.
+LmrTable lmr_table = build_lmr_table();
+#else
 // Const and filled before main(), so every search thread reads it race-free.
 const LmrTable lmr_table = build_lmr_table();
+#endif
 
 int lmr_table_reduction(int depth, int move_number) {
     const int d = std::clamp(depth, 0, MAX_DEPTH);
@@ -109,11 +117,6 @@ int piece_value(int piece) {
     return PIECE_VALUES[piece % 6];
 }
 
-bool side_to_move_in_check(thrawn::Position* pos) {
-    const uint64_t king = pos->piece_bitboards[pos->colour_to_move == white ? K : k];
-    return is_square_under_attack(pos, get_lsb_index(king), pos->colour_to_move ^ 1);
-}
-
 // The 50-move rule draws only if the side to move is not already mated: mate
 // on the hundredth half-move still wins. Reached rarely enough that counting
 // the legal replies is free in practice.
@@ -137,6 +140,8 @@ int evaluate_static(thrawn::Position* pos, int cachedStaticEval, bool ttHit) {
     }
 
     const int value = evaluate(pos);
+    if (static_eval_observer != nullptr)
+        static_eval_observer(pos, value);
     // Without a TT entry for this position there is nothing to attach the eval
     // to, so skip the cluster walk; the node's own store carries it instead.
     if (ttHit)
@@ -2150,6 +2155,15 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
 
 } // namespace
 
+bool side_to_move_in_check(const thrawn::Position* pos) {
+    const uint64_t king = pos->piece_bitboards[pos->colour_to_move == white ? K : k];
+    return is_square_under_attack(pos, get_lsb_index(king), pos->colour_to_move ^ 1);
+}
+
+int see_value(thrawn::Position* pos, int move) {
+    return static_exchange_eval(pos, move);
+}
+
 int quiescence(thrawn::Position* pos, ThreadData* td,
                int alpha, int beta)
 {
@@ -2347,3 +2361,6 @@ int isRepetition(thrawn::Position* pos)
     return 0;
 }
 
+#ifdef THRAWN_TUNE
+void tune_rebuild_tables() { lmr_table = build_lmr_table(); }
+#endif

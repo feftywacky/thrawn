@@ -2,31 +2,53 @@
 #define NNUE_H
 
 #include "position.h"
+
 #include <string>
 
+// Chimaera network inference. The architecture, file format and integer
+// arithmetic are specified in thrawn-nnue/docs/chimaera_spec.md; the trainer's
+// `QuantNet` (thrawn-nnue/src/net.rs) is the reference this code
+// matches bit for bit.
+
+// Loads `evalFile`, or the network embedded in the binary when it is null,
+// empty or cannot be loaded.
 void nnue_init(const char* evalFile);
 bool nnue_loaded();
 
-int nnue_evaluate(thrawn::Position* pos);                 // engine score unit: cp
-float nnue_evaluate_raw(const thrawn::Position* pos);      // raw network score_stm, internal units
+// Static evaluation of the position at pos->ply, in centipawns for the side to
+// move. Accumulators are brought up to date here, not in make_move.
+int nnue_evaluate(thrawn::Position* pos);
 
+// make_move hooks. A real move only marks the child ply as not computed: the
+// accumulator is rebuilt on demand by diffing the child against the nearest
+// computed ancestor, so a node that is never evaluated costs nothing.
+inline void nnue_on_move(thrawn::Position* pos, int child_ply) {
+    pos->nnue_stack[static_cast<std::size_t>(child_ply)].invalidate();
+}
+// A null move changes neither the pieces nor their tension flags, so the child
+// shares the parent's accumulators outright.
+void nnue_on_null_move(thrawn::Position* pos, int child_ply);
+// The board at ply 0 was replaced (new FEN, game move, new network).
 void nnue_refresh_root(thrawn::Position* pos);
-void nnue_copy_parent_to_child(thrawn::Position* pos, int child_ply);
-void nnue_promote_to_root(thrawn::Position* pos, int ply);
 
-struct NnuePieceUpdate {
-    int piece;
-    int square;
-    bool add;
+// --- Diagnostics -----------------------------------------------------------
+
+// "eval <cp> | out <raw> | bucket <b> | nnz <n> | l1 <16 values>", computed
+// through the same incremental SIMD path the search uses. Matches the
+// trainer's `inspect eval` line for the same network and position.
+std::string nnue_trace_line(thrawn::Position* pos);
+// "w kps=.. ten=.. pk=.. ; b kps=.. ten=.. pk=..": sorted active feature
+// indices of both perspectives. Matches the trainer's `inspect features`.
+std::string nnue_feature_line(const thrawn::Position* pos);
+// Evaluates through the search path and through a from-scratch scalar
+// reference, and requires identical accumulators and identical values at every
+// layer.
+bool nnue_verify_position(thrawn::Position* pos, std::string* error);
+
+struct NnueCacheStats {
+    uint64_t pk_probes = 0;
+    uint64_t pk_misses = 0;
 };
-
-void nnue_apply_piece_updates(thrawn::Position* pos,
-                              int ply,
-                              const NnuePieceUpdate* updates,
-                              int update_count);
-
-bool nnue_verify_position(const thrawn::Position* pos, std::string* error);
-bool nnue_measure_evaluation_parity(const thrawn::Position* pos, float* abs_error_cp, std::string* error);
-void nnue_debug_check(const thrawn::Position* pos);
+NnueCacheStats nnue_cache_stats(const thrawn::Position* pos);
 
 #endif

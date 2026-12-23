@@ -75,10 +75,14 @@ void NnueStack::copy_up_to(const NnueStack& other, int ply) {
         (*states)[i] = other[static_cast<std::size_t>(i)];
     }
     for (int i = limit + 1; i <= MAX_DEPTH; ++i) {
-        (*states)[i].valid = false;
-        (*states)[i].white_acc_ply = -1;
-        (*states)[i].black_acc_ply = -1;
+        (*states)[i].invalidate();
     }
+}
+
+NnuePkCache& NnueStack::pk_cache() {
+    if (!pawn_king)
+        pawn_king = std::make_unique<NnuePkCache>();
+    return *pawn_king;
 }
 
 // Default constructor

@@ -2,6 +2,7 @@
 #include <windows.h>
 #endif
 #include "uci.h"
+#include "tune.h"
 #include "move_generator.h"
 #include "move_helpers.h"
 #include "bitboard_helpers.h"
@@ -125,169 +126,6 @@ static bool option_name_equals(const std::string& lhs, const char* rhs) {
     return true;
 }
 
-static void uci_report_raw_nnue(const char* command) {
-    if (!nnue_loaded()) {
-        std::cout << "info string NNUE not loaded\n";
-        return;
-    }
-
-    const std::string fen = trim_option_value(command + 7);
-    if (fen.empty()) {
-        std::cout << "info string usage: nnuefen <fen>\n";
-        return;
-    }
-
-    thrawn::Position scratch;
-    parse_fen(&scratch, fen.c_str());
-
-    std::cout << "info string nnue score_stm " << nnue_evaluate_raw(&scratch) << "\n";
-}
-
-static void uci_report_engine_nnue(const char* command) {
-    if (!nnue_loaded()) {
-        std::cout << "info string NNUE not loaded\n";
-        return;
-    }
-
-    const std::string fen = trim_option_value(command + 13);
-    if (fen.empty()) {
-        std::cout << "info string usage: nnuefenengine <fen>\n";
-        return;
-    }
-
-    thrawn::Position scratch;
-    parse_fen(&scratch, fen.c_str());
-
-    std::cout << "info string engine nnue score " << evaluate(&scratch) << "\n";
-}
-
-static std::string uci_move_to_string(int move) {
-    std::string text;
-    text += square_to_coordinates[get_move_source(move)];
-    text += square_to_coordinates[get_move_target(move)];
-
-    const int promoted_piece = get_promoted_piece(move);
-    if (promoted_piece != 0) {
-        text += static_cast<char>(std::tolower(ascii_pieces[promoted_piece]));
-    }
-    return text;
-}
-
-static bool uci_nnue_verify_recursive(thrawn::Position* pos,
-                                      int depth,
-                                      int max_nodes,
-                                      int& visited_nodes,
-                                      float& max_parity_error_cp,
-                                      std::string& error) {
-    if (!nnue_verify_position(pos, &error)) {
-        return false;
-    }
-    float parity_error_cp = 0.0f;
-    if (!nnue_measure_evaluation_parity(pos, &parity_error_cp, &error)) {
-        return false;
-    }
-    max_parity_error_cp = std::max(max_parity_error_cp, parity_error_cp);
-
-    if (depth <= 0 || visited_nodes >= max_nodes || pos->ply >= MAX_DEPTH - 1) {
-        return true;
-    }
-
-    ++visited_nodes;
-
-    const bool in_check = is_square_under_attack(
-        pos,
-        (pos->colour_to_move == white)
-            ? get_lsb_index(pos->piece_bitboards[K])
-            : get_lsb_index(pos->piece_bitboards[k]),
-        pos->colour_to_move ^ 1
-    );
-
-    if (!in_check && !noMajorsOrMinorsPieces(pos)) {
-        pos->ply++;
-        pos->repetition_index++;
-        pos->repetition_table[pos->repetition_index] = pos->zobristKey;
-        make_null_move(pos, pos->ply);
-
-        if (!uci_nnue_verify_recursive(pos, depth - 1, max_nodes, visited_nodes, max_parity_error_cp, error)) {
-            error = "after null move: " + error;
-            unmake_null_move(pos, pos->ply);
-            pos->ply--;
-            pos->repetition_index--;
-            return false;
-        }
-
-        unmake_null_move(pos, pos->ply);
-        pos->ply--;
-        pos->repetition_index--;
-    }
-
-    MoveList moves;
-    generate_moves(pos, all_moves, moves);
-    for (int move : moves) {
-        if (visited_nodes >= max_nodes) {
-            break;
-        }
-
-        pos->ply++;
-        pos->repetition_index++;
-        pos->repetition_table[pos->repetition_index] = pos->zobristKey;
-
-        if (!make_move_on_board(pos, move, all_moves, pos->ply)) {
-            pos->ply--;
-            pos->repetition_index--;
-            continue;
-        }
-
-        if (!uci_nnue_verify_recursive(pos, depth - 1, max_nodes, visited_nodes, max_parity_error_cp, error)) {
-            error = "after move " + uci_move_to_string(move) + ": " + error;
-            unmake_move(pos, pos->ply);
-            pos->ply--;
-            pos->repetition_index--;
-            return false;
-        }
-
-        unmake_move(pos, pos->ply);
-        pos->ply--;
-        pos->repetition_index--;
-    }
-
-    return true;
-}
-
-static void uci_verify_nnue_search(const char* command, thrawn::Position* pos) {
-    if (!nnue_loaded()) {
-        std::cout << "info string NNUE not loaded\n";
-        return;
-    }
-
-    int depth = 3;
-    const std::string args = trim_option_value(command + 10);
-    if (!args.empty()) {
-        depth = std::max(0, std::atoi(args.c_str()));
-    }
-
-    constexpr int kMaxVerifyNodes = 5000;
-    int visited_nodes = 0;
-    float max_parity_error_cp = 0.0f;
-    std::string error;
-    const bool ok = uci_nnue_verify_recursive(pos,
-                                              depth,
-                                              kMaxVerifyNodes,
-                                              visited_nodes,
-                                              max_parity_error_cp,
-                                              error);
-
-    if (ok) {
-        std::cout << "info string NNUE verify ok depth " << depth
-                  << " nodes " << visited_nodes
-                  << " parity_cp " << max_parity_error_cp << "\n";
-    } else {
-        std::cout << "info string NNUE verify failed depth " << depth
-                  << " nodes " << visited_nodes
-                  << " reason " << error << "\n";
-    }
-}
-
 /*
 TIME CONTROL
 */
@@ -375,8 +213,15 @@ void communicate() {
         stopped.store(1, std::memory_order_relaxed);
     }
 
+    // The hard node budget, under the same depth-1 exemption.
+    if (search_hard_nodes != 0 &&
+        static_cast<std::uint64_t>(threadDatas[0].nodes) >= search_hard_nodes &&
+        main_completed_depth.load(std::memory_order_relaxed) > 0) {
+        stopped.store(1, std::memory_order_relaxed);
+    }
+
     // read GUI input
-	if (!bench_running)
+	if (!bench_running && !search_silent)
 		read_input();
 }
 
@@ -706,6 +551,9 @@ void uci_loop(thrawn::Position* pos)
                  << TM_MOVE_OVERHEAD_DEFAULT << " min " << TM_MOVE_OVERHEAD_MIN
                  << " max " << TM_MOVE_OVERHEAD_MAX << "\n";
             cout << "option name EvalFile type string default <embedded>" << "\n";
+#ifdef THRAWN_TUNE
+            tune_print_options();
+#endif
             cout << "uciok\n";
         }
         
@@ -743,24 +591,13 @@ void uci_loop(thrawn::Position* pos)
                 nnue_init(optionValue.c_str());
                 nnue_refresh_root(pos);
             }
+#ifdef THRAWN_TUNE
+            else if (tune_set_option(optionName, optionValue)) {
+            }
+#endif
             else {
                 std::cout << "info string Unknown option " << optionName << std::endl;
             }
-        }
-
-        else if (strncmp(input, "nnuefenengine", 13) == 0)
-        {
-            uci_report_engine_nnue(input);
-        }
-
-        else if (strncmp(input, "nnuefen", 7) == 0)
-        {
-            uci_report_raw_nnue(input);
-        }
-
-        else if (strncmp(input, "nnueverify", 10) == 0)
-        {
-            uci_verify_nnue_search(input, pos);
         }
 
         else if (strncmp(input, "perft", 5) == 0)

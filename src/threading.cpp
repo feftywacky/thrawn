@@ -12,6 +12,8 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstddef>
+#include <memory>
+#include <vector>
 
 #if !defined(_WIN32)
 #include <pthread.h>
@@ -19,10 +21,20 @@
 
 std::atomic<int> main_completed_depth{0};
 int previous_root_score = TM_SCORE_UNKNOWN;
+std::uint64_t search_soft_nodes = 0;
+std::uint64_t search_hard_nodes = 0;
+bool search_silent = false;
 
 namespace {
 
 constexpr std::size_t kSearchThreadStackSize = 8U * 1024U * 1024U;
+
+// The positions the search threads work on, one per thread. They outlive the
+// search: a position's NNUE caches (accumulator refresh entries and pawn
+// encoder outputs) are exact for what they key on, so they serve every later
+// search with the same network, and the searches of one game walk mostly the
+// same pawn structures. Assigning to a position keeps its caches.
+std::vector<std::unique_ptr<thrawn::Position>> searchPositions;
 
 #if !defined(_WIN32)
 struct SearchThreadContext {
@@ -350,7 +362,7 @@ void smp_worker_thread_func(thrawn::Position* pos, int threadID, int maxDepth)
                 td->pv_table[0] = backup_pv;
                 td->pv_length[0] = backup_pv_length;
 
-                if (threadID == 0)
+                if (threadID == 0 && !search_silent)
                     print_iteration_info(td, curr_depth, score, BOUND_UPPER);
             }
             // If the search fails high, keep some overlap and expand upward.
@@ -361,7 +373,7 @@ void smp_worker_thread_func(thrawn::Position* pos, int threadID, int maxDepth)
                 alpha = std::max(alpha, beta - delta);
                 beta = std::min(mateVal, score + delta);
 
-                if (threadID == 0)
+                if (threadID == 0 && !search_silent)
                     print_iteration_info(td, curr_depth, score, BOUND_LOWER);
             }
 
@@ -401,7 +413,7 @@ void smp_worker_thread_func(thrawn::Position* pos, int threadID, int maxDepth)
                 td->final_bound = BOUND_EXACT;
         }
         
-        if (threadID == 0)
+        if (threadID == 0 && !search_silent)
             print_iteration_info(td, curr_depth, score, BOUND_EXACT);
 
         if (threadID != 0)
@@ -417,6 +429,11 @@ void smp_worker_thread_func(thrawn::Position* pos, int threadID, int maxDepth)
                                   : 0;
         previous_best_move = bestMove;
         iteration_scores[curr_depth] = score;
+
+        // Soft node budget: enough has been spent, do not start another iteration.
+        if (search_soft_nodes != 0 &&
+            static_cast<std::uint64_t>(td->nodes) >= search_soft_nodes)
+            break;
 
         // Everything below stops the search early, so it needs a budget to
         // save: `go depth` / `movetime` / `infinite` run to their stated limit.
@@ -479,21 +496,23 @@ void search_position_threaded(thrawn::Position* rootPos, int maxDepth, int numTh
         threadDatas[i].resetThreadData();
     }
 
-    std::vector<thrawn::Position*> positionCopies;
-    positionCopies.reserve(numThreads);
-    for (int i = 0; i < numThreads; i++) {
-        positionCopies.push_back(new thrawn::Position(*rootPos));
+    const std::size_t threadCount = static_cast<std::size_t>(numThreads);
+    searchPositions.resize(threadCount);
+    for (auto& position : searchPositions) {
+        if (!position)
+            position = std::make_unique<thrawn::Position>();
+        *position = *rootPos;
     }
 
     if (numThreads == 1) {
-        smp_worker_thread_func(positionCopies[0], 0, maxDepth);
+        smp_worker_thread_func(searchPositions[0].get(), 0, maxDepth);
     }
     else {
 #if defined(_WIN32)
     std::vector<std::thread> workerPool;
     workerPool.reserve(numThreads);
     for (int i = 0; i < numThreads; i++) {
-        workerPool.emplace_back(smp_worker_thread_func, positionCopies[i], i, maxDepth);
+        workerPool.emplace_back(smp_worker_thread_func, searchPositions[i].get(), i, maxDepth);
     }
 
     for (int i = 0; i < numThreads; i++)
@@ -506,7 +525,7 @@ void search_position_threaded(thrawn::Position* rootPos, int maxDepth, int numTh
         int startedThreads = 0;
 
         for (int i = 0; i < numThreads; i++) {
-            contexts[i] = {positionCopies[i], i, maxDepth};
+            contexts[i] = {searchPositions[i].get(), i, maxDepth};
             if (!start_search_thread(workerPool[i], contexts[i])) {
                 stopped.store(1, std::memory_order_relaxed);
                 break;
@@ -520,10 +539,6 @@ void search_position_threaded(thrawn::Position* rootPos, int maxDepth, int numTh
 #endif
     }
     
-    for (int i = 0; i < numThreads; i++) {
-        delete positionCopies[i];
-    }
-
     total_nodes.store(exact_node_total(numThreads), std::memory_order_relaxed);
 
     // After all threads have finished, select the best result.
