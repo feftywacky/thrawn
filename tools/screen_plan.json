@@ -1,8 +1,8 @@
 {
- "id": 3,
+ "id": 4,
  "mode": "switches",
  "commit": "316a95abb7a43192316c4b63994db7bb1bb35cf6",
- "tc": "1+0.1",
+ "tc": "8+0.8",
  "hash": 64,
  "on": [
   "SwVary",
