@@ -113,6 +113,7 @@ void ThreadData::clearHistory() {
     nonpawn_correction_history = {};
     minor_correction_history = {};
     continuation_correction_history = {};
+    continuation4_correction_history = {};
     std::memset(&pawn_history, 0, sizeof(pawn_history));
     for (auto &row : counter_moves)
         row.fill(0);
@@ -130,7 +131,7 @@ void ThreadData::resetThreadData() {
     threats.fill(ThreatInfo{0, 0, 0, 0});
     std::memset(&low_ply_history, 0, sizeof(low_ply_history));
     if (SwHistAge) {
-        int* entry = &quiet_history[0][0][0][0][0];
+        int16_t* entry = &quiet_history[0][0][0][0][0];
         for (std::size_t i = 0; i < sizeof(quiet_history) / sizeof(int); ++i)
             entry[i] = entry[i] * 3 / 4;
     }
@@ -370,7 +371,7 @@ void smp_worker_thread_func(thrawn::Position* pos, int threadID, int maxDepth)
             // If the search fails low, shift the window around the returned score.
             if (score <= alpha) {
                 searchDepth = curr_depth;
-                beta = alpha;
+                beta = SwAspMid ? (alpha + beta) / 2 : alpha;
                 alpha = std::max(-mateVal, score - delta);
                 // Restore the previous PV since the current iteration did not complete properly
                 td->pv_table[0] = backup_pv;
@@ -396,7 +397,7 @@ void smp_worker_thread_func(thrawn::Position* pos, int threadID, int maxDepth)
             // zero-width window can only fail low again - the loop would spin
             // until `delta` overflowed. Unreachable while the window still has
             // room, so the normal re-search shape above is untouched.
-            if (alpha >= beta)
+            if (alpha >= beta || score <= -mateVal)
             {
                 alpha = -SEARCH_INFINITY;
                 beta  = SEARCH_INFINITY;

@@ -19,6 +19,9 @@ bool nnue_loaded();
 // move. Accumulators are brought up to date here, not in make_move.
 int nnue_evaluate(thrawn::Position* pos);
 
+// Starts loading the cached eval of a position that is about to be searched.
+void nnue_prefetch_eval(thrawn::Position* pos);
+
 // make_move hooks. A real move only marks the child ply as not computed: the
 // accumulator is rebuilt on demand by diffing the child against the nearest
 // computed ancestor, so a node that is never evaluated costs nothing.

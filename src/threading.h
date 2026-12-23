@@ -61,7 +61,7 @@ public:
     // different proposition when it steps out of, or into, an attack.
     std::array<
         std::array<
-            std::array<std::array<std::array<int, BOARD_SIZE>, BOARD_SIZE>, 2>,
+            std::array<std::array<std::array<int16_t, BOARD_SIZE>, BOARD_SIZE>, 2>,
             2>,
         2> quiet_history;
     // [plies back - 1][previous piece][previous to][piece][to]. int16_t so the
@@ -73,19 +73,25 @@ public:
                 BOARD_SIZE>,
             HISTORY_SIZE>,
         SEARCH_CONTINUATION_HISTORY_PLIES> continuation_history;
-    std::array<std::array<std::array<int, HISTORY_SIZE>, BOARD_SIZE>, HISTORY_SIZE> capture_history;
-    std::array<std::array<int, SEARCH_CORRECTION_HISTORY_SIZE>, 2> correction_history;
+    std::array<std::array<std::array<int16_t, HISTORY_SIZE>, BOARD_SIZE>, HISTORY_SIZE> capture_history;
+    std::array<std::array<int16_t, SEARCH_CORRECTION_HISTORY_SIZE>, 2> correction_history;
     // [side to move][colour whose non-pawn pieces form the key][index]
-    std::array<std::array<std::array<int, SEARCH_CORRECTION_HISTORY_SIZE>, 2>, 2>
+    std::array<std::array<std::array<int16_t, SEARCH_CORRECTION_HISTORY_SIZE>, 2>, 2>
         nonpawn_correction_history;
     // [side to move][index], keyed on knights, bishops and kings.
-    std::array<std::array<int, SEARCH_CORRECTION_HISTORY_SIZE>, 2> minor_correction_history;
+    std::array<std::array<int16_t, SEARCH_CORRECTION_HISTORY_SIZE>, 2> minor_correction_history;
     // [piece 2 plies back][its target][piece 1 ply back][its target]
     std::array<
         std::array<
             std::array<std::array<int16_t, BOARD_SIZE>, HISTORY_SIZE>,
             BOARD_SIZE>,
         HISTORY_SIZE> continuation_correction_history;
+    // The same with the piece 4 plies back.
+    std::array<
+        std::array<
+            std::array<std::array<int16_t, BOARD_SIZE>, HISTORY_SIZE>,
+            BOARD_SIZE>,
+        HISTORY_SIZE> continuation4_correction_history;
     std::array<std::array<int, BOARD_SIZE>, HISTORY_SIZE> counter_moves;
     // [pawn structure][piece][to]
     std::array<std::array<std::array<int16_t, BOARD_SIZE>, HISTORY_SIZE>, PAWN_HISTORY_SIZE>

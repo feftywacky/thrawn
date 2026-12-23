@@ -1575,11 +1575,23 @@ bool nnue_loaded() {
     return current_network() != nullptr;
 }
 
+void nnue_prefetch_eval(thrawn::Position* pos) {
+    prefetch_bytes(&pos->nnue_stack.eval_cache().entry(pos->zobristKey), 1);
+}
+
 int nnue_evaluate(thrawn::Position* pos) {
     const Network* net = current_network();
     if (net == nullptr)
         return 0;
-    return evaluate_position(pos, *net, nullptr);
+
+    const uint64_t key = pos->zobristKey ^ (net->generation * 0x9E3779B97F4A7C15ULL);
+    uint64_t& entry = pos->nnue_stack.eval_cache().entry(pos->zobristKey);
+    if (((entry ^ key) >> 16) == 0)
+        return static_cast<int16_t>(entry & 0xFFFF);
+
+    const int value = evaluate_position(pos, *net, nullptr);
+    entry = (key & ~uint64_t{0xFFFF}) | static_cast<uint16_t>(value);
+    return value;
 }
 
 void nnue_on_null_move(thrawn::Position* pos, int child_ply) {

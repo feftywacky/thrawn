@@ -145,5 +145,6 @@ void parse_fen(thrawn::Position* pos, const char* fen)
     
     // init hashkeys
     pos->zobristKey = gen_hashkey(pos);
+    pos->structure = gen_structure_keys(pos);
     nnue_refresh_root(pos);
 }

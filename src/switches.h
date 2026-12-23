@@ -26,7 +26,12 @@
     X(QsEvasion) X(QsMoveCount) X(QsFutility) X(QsBlend)                       \
     /* table, draws and evaluation */                                          \
     X(EvalTt) X(Cuckoo) X(RepStrict) X(EpKey) X(MatScale) X(TtPvFailLow)       \
-    X(KeepTtMove) X(FailLowNoMove)
+    X(KeepTtMove) X(FailLowNoMove)                                             \
+    /* second set */                                                           \
+    X(LmrCorr) X(RfpCorr) X(LmrEvalGap) X(LmrKiller) X(PvTtNoQs)               \
+    X(SingularPvDouble) X(SingularEarly) X(IirPvMore) X(AspMid) X(CorrCont4)   \
+    X(MalusDecay) X(RootOrder) X(NmpAll) X(BonusEval) X(HistPruneCont)         \
+    X(CapFutHist)
 
 #ifdef THRAWN_TUNE
 #define DECLARE_SWITCH(name) inline int Sw##name = 0;

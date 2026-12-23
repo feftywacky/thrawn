@@ -85,6 +85,12 @@ NnuePkCache& NnueStack::pk_cache() {
     return *pawn_king;
 }
 
+NnueEvalCache& NnueStack::eval_cache() {
+    if (!evals)
+        evals = std::make_unique<NnueEvalCache>();
+    return *evals;
+}
+
 // Default constructor
 Position::Position()
     : piece_bitboards{},
@@ -93,6 +99,7 @@ Position::Position()
       enpassant(null_sq),
       castle_rights(0),
       zobristKey(0ULL),
+      structure{},
       fifty_move(0),
       repetition_table{},
       repetition_index(0),
@@ -110,6 +117,7 @@ Position::Position(const Position& other)
       enpassant(other.enpassant),
       castle_rights(other.castle_rights),
       zobristKey(other.zobristKey),
+      structure(other.structure),
       fifty_move(other.fifty_move),
       mailbox(other.mailbox),
       repetition_table(other.repetition_table),
@@ -135,6 +143,7 @@ Position& Position::operator=(const Position& other) {
     enpassant = other.enpassant;
     castle_rights = other.castle_rights;
     zobristKey = other.zobristKey;
+    structure = other.structure;
     fifty_move = other.fifty_move;
     mailbox = other.mailbox;
     repetition_table = other.repetition_table;
