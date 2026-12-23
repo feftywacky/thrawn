@@ -115,6 +115,7 @@ void ThreadData::clearHistory() {
     capture_history = {};
     piece_to_history = {};
     table_move_history = 0;
+    swing_history = {};
     correction_history = {};
     nonpawn_correction_history = {};
     minor_correction_history = {};

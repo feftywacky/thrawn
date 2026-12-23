@@ -112,6 +112,9 @@ public:
     std::array<int, MAX_DEPTH> history_stack;
     // How well table moves have done lately.
     int16_t table_move_history;
+    // By from- and to-square: what a quiet move did to the evaluation on
+    // average, in 32nds of a centipawn from the side that played it.
+    std::array<std::array<std::array<int16_t, BOARD_SIZE>, BOARD_SIZE>, 2> swing_history;
     std::array<int, MAX_DEPTH> reduction_stack;
     std::array<int, MAX_DEPTH + 4> cutoff_count;
     std::array<bool, MAX_DEPTH> tt_pv_stack;

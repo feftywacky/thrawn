@@ -78,6 +78,27 @@ int lmr_table_reduction(int depth, int move_number) {
     return lmr_table[d][m];
 }
 
+// 1000 times the natural logarithm.
+const std::array<int, 257> kLog1000 = [] {
+    std::array<int, 257> table{};
+    for (int i = 1; i < 257; ++i)
+        table[i] = static_cast<int>(std::lround(1000 * std::log(i)));
+    return table;
+}();
+
+// The log-odds, in thousandths, that a quiet move fails high after every move
+// before it has failed low: the part that all quiet moves of the node share.
+// All weights come from a fit to a few million searched moves.
+int node_odds(int evalMargin, int trend, bool improving, bool opponentWorsening, bool ttCapture) {
+    evalMargin = std::clamp(evalMargin, -400, 400);
+    return -2918 + evalMargin * (evalMargin < 0 ? 1063 : 681) / 100 + std::clamp(trend, -200, 200) * 139 / 100 +
+           701 * improving + 207 * opponentWorsening - 303 * ttCapture;
+}
+
+int exchange_odds(int see) {
+    return see < 0 ? std::max(see, -900) * 454 / 100 - 510 : 0;
+}
+
 int lmr_fine_reduction(int depth, int move_number) {
     const int d = std::clamp(depth, 0, MAX_DEPTH);
     const int m = std::clamp(move_number, 0, SEARCH_LMR_TABLE_MOVES - 1);
@@ -1226,7 +1247,13 @@ struct ScoredMove {
     int score;
     int seeScore;
     bool seeKnown;
+    int base;
 };
+
+// What a move does to the evaluation, on the scale of quiet_signs.
+int swing_odds(int swing) {
+    return 26 * std::clamp(swing, -300, 300) + 97 * std::clamp(swing, -150, 50);
+}
 
 template <typename T, std::size_t Capacity>
 struct FixedBuffer {
@@ -1454,6 +1481,53 @@ public:
             pvMove = move;
     }
 
+    // Order the quiets by the signs, and with `rawEval` by what they do to it.
+    void use_signs(bool byEvaluation, int rawEval) {
+        fitted = SwFitOrder || byEvaluation;
+        evalOrder = byEvaluation;
+        rawStaticEval = rawEval;
+    }
+
+    // The chance that a quiet move fails high, as log-odds in ten-thousandths:
+    // a sum of what each sign was worth over a few million searched moves.
+    int quiet_signs(int move, int& see) {
+        const int ply = pos->ply;
+        const int side = pos->colour_to_move;
+        const int piece = get_move_piece(move);
+        const int type = piece % 6;
+        const uint64_t from = square_bb(get_move_source(move));
+        const uint64_t to = square_bb(get_move_target(move));
+        const ThreatInfo& t = td->threats[ply];
+        see = (t.all & to) ? std::clamp(static_exchange_eval(pos, move), -900, 0) : 0;
+        const int fromTo = quiet_history_entry(td, side, ply, move);
+        const int before = previous_ply_move(td, ply, 1);
+        const int own = previous_ply_move(td, ply, 2);
+        const int cont1 = before ? continuation_table(td, 1, before)[piece][get_move_target(move)] : 0;
+        const int cont2 = own ? continuation_table(td, 2, own)[piece][get_move_target(move)] : 0;
+        const uint64_t lesser = type == QUEEN ? (t.byPawn | t.byMinor | t.byRook)
+                              : type == ROOK  ? (t.byPawn | t.byMinor)
+                              : type == PAWN || type == KING ? 0ULL
+                                              : t.byPawn;
+        const int escape = !(lesser & to) && (lesser & from) ? piece_value(piece) : 0;
+        const bool attacked = t.all & from;
+        const bool check = checkSquares[type] & to;
+        const bool threat = makes_threat(move);
+        const bool undo = undoes_last_move(td, ply, move);
+        const bool killer = move == td->killer_moves[0][ply] || move == td->killer_moves[1][ply];
+        const bool counter = move == counter_move();
+        if (evalOrder)
+            return (15 * fromTo + 38 * cont1 + 30 * cont2) / 100 + 82 * escape / 5 + 262 * see / 5 -
+                   3800 * (see < 0) + 11100 * check + 2500 * threat + 3600 * attacked - 4500 * undo +
+                   2300 * killer + 1800 * counter;
+        if (SwSwingTable)
+            return (22 * fromTo + 53 * cont1 + 42 * cont2) / 100 +
+                   8 * td->swing_history[side][get_move_source(move)][get_move_target(move)] / 5 +
+                   148 * escape / 5 + 583 * see / 10 - 4200 * (see < 0) + 10300 * check + 5500 * threat +
+                   5200 * attacked - 5700 * undo + 2900 * killer + 2500 * counter;
+        return (44 * fromTo + 59 * cont1 + 52 * cont2) / 100 + 144 * escape / 5 + 717 * see / 10 +
+               8300 * check + 5600 * threat + 5000 * attacked - 5500 * undo + 3000 * killer + 2800 * counter;
+    }
+
     // True while handing out the history-ordered quiets.
     bool in_quiet_stage() const {
         return stage == Stage::Quiets || stage == Stage::BadQuiets;
@@ -1487,19 +1561,20 @@ public:
                     break;
                 case Stage::Killer1:
                     stage = Stage::Killer2;
-                    if (!SwNoKillers && try_special_quiet(td->killer_moves[0][pos->ply], picked)) {
+                    if (!SwNoKillers && !(fitted && SwFitKillers) && try_special_quiet(td->killer_moves[0][pos->ply], picked)) {
                         return true;
                     }
                     break;
                 case Stage::Killer2:
                     stage = Stage::CounterMove;
-                    if (!SwNoKillers && !SwOneKiller && try_special_quiet(td->killer_moves[1][pos->ply], picked)) {
+                    if (!SwNoKillers && !SwOneKiller && !(fitted && SwFitKillers) &&
+                        try_special_quiet(td->killer_moves[1][pos->ply], picked)) {
                         return true;
                     }
                     break;
                 case Stage::CounterMove:
                     stage = Stage::GenerateQuiets;
-                    if (!SwNoCounter && try_special_quiet(counter_move(), picked)) {
+                    if (!SwNoCounter && !(fitted && SwFitKillers) && try_special_quiet(counter_move(), picked)) {
                         return true;
                     }
                     break;
@@ -1567,6 +1642,9 @@ private:
     LegalityContext legality;
     Stage stage;
     bool quietsSkipped = false;
+    bool fitted = false;
+    bool evalOrder = false;
+    int rawStaticEval = 0;
     FixedBuffer<ScoredMove, MAX_GENERATED_MOVES> tacticals;
     FixedBuffer<ScoredMove, MAX_GENERATED_MOVES> badTacticals;
     FixedBuffer<ScoredMove, MAX_GENERATED_MOVES> quietMoves;
@@ -1679,12 +1757,18 @@ private:
             if (previousMove && get_move_target(previousMove) == get_move_target(move))
                 score += 1000;
         }
-        tacticals.push_back({move, score, 0, false});
+        tacticals.push_back({move, score, 0, false, 0});
     }
 
     void add_quiet(int move) {
         if (already_tried(move) ||
             !move_passes_fast_legal_filter(pos, move, legality)) {
+            return;
+        }
+        if (fitted && !(SwRootOrder && pos->ply == 0)) {
+            int see = 0;
+            const int signs = quiet_signs(move, see);
+            quietMoves.push_back({move, signs, see, true, signs});
             return;
         }
         int score = quiet_move_score(td, pos->colour_to_move, pos->ply, move);
@@ -1709,7 +1793,7 @@ private:
             score += 5000;
         if (SwNullThreat && get_move_source(move) == td->null_threat[pos->ply])
             score += 7000;
-        quietMoves.push_back({move, score, 0, false});
+        quietMoves.push_back({move, score, 0, false, 0});
     }
 
     // Does the move safely attack something worth taking that it did not attack before?
@@ -1744,7 +1828,7 @@ private:
             return;
         }
 
-        if (SwCheckBonus) {
+        if (SwCheckBonus || fitted) {
             const int enemy = pos->colour_to_move ^ 1;
             const uint64_t king = pos->piece_bitboards[enemy == white ? K : k];
             checkSquares.fill(0ULL);
@@ -1758,7 +1842,7 @@ private:
             }
         }
 
-        if (SwThreatMake) {
+        if (SwThreatMake || fitted) {
             const int enemy = pos->colour_to_move ^ 1;
             const int offset = enemy == white ? 0 : 6;
             const uint64_t queens = pos->piece_bitboards[Q + offset];
@@ -1770,6 +1854,19 @@ private:
 
         MoveList moves(score_quiet_move, this);
         generate_moves(pos, only_quiets, moves);
+
+        // Deep enough that looking at every move is cheap next to searching one.
+        if (evalOrder && !(SwRootOrder && pos->ply == 0)) {
+            nnue_prepare_children(pos);
+            for (ScoredMove& m : quietMoves) {
+                pos->ply++;
+                if (make_move_known_legal(pos, m.move, all_moves, pos->ply)) {
+                    m.score = m.base + swing_odds(-evaluate(pos) - rawStaticEval);
+                    unmake_move(pos, pos->ply);
+                }
+                pos->ply--;
+            }
+        }
     }
 
     bool next_good_tactical(PickedMove& picked) {
@@ -2171,6 +2268,12 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
             update_history_entry(quiet_history_entry(td, pos->colour_to_move ^ 1, pos->ply - 1,
                                                      previousMove),
                                  (std::clamp(-TUNE_EVAL_HIST_SLOPE * swing / 100, -400, 400) + TUNE_EVAL_HIST_OFFSET) * TUNE_EVAL_HIST / 100);
+        if (SwSwingTable && previousQuiet && !td->in_check_stack[pos->ply - 1])
+        {
+            int16_t& average = td->swing_history[pos->colour_to_move ^ 1][get_move_source(previousMove)]
+                                                [get_move_target(previousMove)];
+            average = static_cast<int16_t>(average + (std::clamp(-swing, -300, 300) * 32 - average) / 16);
+        }
         if (SwEvalHistCont && previousQuiet && !td->in_check_stack[pos->ply - 1])
             update_continuation_history(td, pos->ply - 1, previousMove, std::clamp(-2 * swing, -200, 200));
         if ((SwHindsight || SwHindsightUp) && priorReduction >= 3 && !nodeContext.opponentWorsening)
@@ -2480,7 +2583,8 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
         nnue_prepare_children(pos);
     const bool nodeFollowPv = td->follow_pv_flag;
     MovePicker movePicker(pos, td, ttMove, nodeFollowPv, all_moves, legality);
-
+    if (!inCheck)
+        movePicker.use_signs(SwEvalOrder && depth >= TUNE_EVAL_ORDER_DEPTH, raw_static_eval);
     int moves_searched = 0;
     int move_count = 0;
     int stagedQuiets = 0;
@@ -2488,6 +2592,12 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
     // How much the evaluation has changed since our last turn.
     const int evalTrend = !inCheck && pos->ply >= 2 && td->static_eval_stack[pos->ply - 2] != no_hashmap_entry
         ? static_eval - td->static_eval_stack[pos->ply - 2] : 0;
+    const bool useOdds = (SwOddsPrune || SwOddsLmr) && !inCheck;
+    const int nodeOdds = useOdds ? node_odds(eval - alpha - 1, evalTrend, nodeContext.improving,
+                                             nodeContext.opponentWorsening, ttMove && !is_quiet_move(ttMove))
+                                 : 0;
+    // Below these odds a quiet move is not worth this depth.
+    const int leastOdds = -TUNE_ODDS_PRUNE - TUNE_ODDS_PRUNE_DEPTH * depth;
     const bool fewPieces = SwLmrEndgame &&
         count_bits(pos->occupancies[both] & ~(pos->piece_bitboards[P] | pos->piece_bitboards[p])) <= 6;
     FixedBuffer<int, MAX_GENERATED_MOVES> failed_quiet_moves;
@@ -2547,8 +2657,8 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
                          SEARCH_LMR_HISTORY_CAP);
         const int lmrDepth = std::max(0, depth - estimatedReduction);
 
-        int quietSee = 0;
-        bool quietSeeKnown = false;
+        int quietSee = picked.seeScore;
+        bool quietSeeKnown = quietMove && picked.seeKnown;
         auto quiet_see = [&]() {
             if (!quietSeeKnown) {
                 quietSee = static_exchange_eval(pos, move);
@@ -2556,6 +2666,15 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
             }
             return quietSee;
         };
+
+        // The odds of this quiet move, first without its exchange.
+        const bool moveOdds = useOdds && quietMove && moves_searched > 0;
+        int odds = 0;
+        if (moveOdds)
+            odds = nodeOdds - 896 * kLog1000[std::min(move_count, 256)] / 1000 +
+                   std::clamp(history, -50000, 30000) * 127 / 5000 + 926 * gives_check() +
+                   532 * (move == td->killer_moves[0][parentPly] || move == td->killer_moves[1][parentPly]) +
+                   601 * is_counter_move(td, parentPly, move);
 
         if (!excludedNode && pos->ply && (!inCheck || SwPruneInCheck) && ourNonPawnMaterial &&
             moves_searched > 0 && !is_mate_score(bestScore) && (!SwNoPvPrune || !isPvNode))
@@ -2567,7 +2686,9 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
                 quietLimit = std::max(1, quietLimit * 3 / 4);
             if (SwLmpCut && cutNode)
                 quietLimit = std::max(1, quietLimit * 3 / 4);
-            if (move_count >= quietLimit && !(SwLmpHistory && quietMove && history > 4000))
+            if (SwOddsPrune && !inCheck
+                    ? nodeOdds + 250 - 896 * kLog1000[std::min(move_count, 256)] / 1000 < leastOdds
+                    : move_count >= quietLimit && !(SwLmpHistory && quietMove && history > 4000))
                 movePicker.skip_quiets();
             const bool ownKiller = SwKillerSafe && quietMove && (move == td->killer_moves[0][parentPly] ||
                                                                  move == td->killer_moves[1][parentPly]);
@@ -2613,6 +2734,11 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
                                        (SwSeeCapLmr ? lmrDepth + 1 : depth) - seeRecord)
                         continue;
                 }
+            }
+            else if (SwOddsPrune && moveOdds)
+            {
+                if (!ownKiller && (odds < leastOdds || odds + exchange_odds(quiet_see()) < leastOdds))
+                    continue;
             }
             else if (!ownKiller)
             {
@@ -2763,6 +2889,8 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
                 extension = 1;
         }
         const bool passedPush = SwLmrPassed && quietMove && is_passed_push(pos, move);
+        if (moveOdds)
+            odds += exchange_odds(quiet_see());
 
         pos->ply++;
         pos->repetition_index++;
@@ -2899,10 +3027,31 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
                     extra += (history < 0 && theirs >= 0) - (history >= 0 && theirs < 0);
                 }
 
-                const int reduction =
+                if (SwLmrSwing && quietMove && !inCheck && !childInCheck)
+                {
+                    // The child needs its evaluation anyway.
+                    const int swing = std::clamp(-evaluate(pos) - raw_static_eval, -300, 300);
+                    if (SwOddsLmr)
+                        odds += (swing + 134) * 88 / 10;
+                    else
+                        extra -= std::clamp((swing + 125) * TUNE_LMR_SWING / 10000, -3, 3);
+                }
+
+                int reduction =
                     late_move_reduction(depth, SwLmrSearched ? moves_searched + 1 : move_count, isPvNode, ttPv, counterMove,
                                         childInCheck, captureMove, history + victimCredit,
                                         nodeContext, extra);
+                if (SwOddsLmr && moveOdds)
+                {
+                    // The better the odds, the deeper the first look.
+                    const int logDepth = kLog1000[std::min(depth, 256)];
+                    const int fine = TUNE_ODDS_LMR_BASE * 10 + 1780 * logDepth / 1000 -
+                                     TUNE_ODDS_LMR * (odds + 2300 + 1050 * logDepth / 1000) / 100 +
+                                     1000 * (extra + (SwLmrKiller && (move == td->killer_moves[0][parentPly] ||
+                                                                      move == td->killer_moves[1][parentPly])) +
+                                             (cutNode ? SEARCH_LMR_CUT_NODE_REDUCTION - ttPv : 0) - isPvNode);
+                    reduction = std::clamp(fine / 1000, 0, std::max(0, depth - 1));
+                }
                 firstPassDepth = std::max(SwLmrZero && !isPvNode && !ttPv ? 0 : 1, childDepth - reduction);
                 td->reduction_stack[parentPly] = childDepth - firstPassDepth;
                 score = search_child(firstPassDepth, -alpha - 1, -alpha, true);

@@ -72,6 +72,9 @@
     X(LmrRaised) X(LmrFirstTwo) X(HistPruneTrend) X(QsCheckSee)                \
     X(Etc) X(QsTtMove) X(OneKiller) X(FirstReduce) X(SeePins)                  \
     X(NoDepthOneHist) X(FailLowDeep)                                           \
+    /* tenth set: what a few million searched moves say about quiet moves */   \
+    X(FitOrder) X(FitKillers) X(EvalOrder) X(SwingTable) X(OddsPrune)          \
+    X(OddsLmr) X(LmrSwing)                                                     \
     /* moves every number a step up or down, see tune.cpp */                   \
     X(Vary)
 
