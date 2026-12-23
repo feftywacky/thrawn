@@ -381,8 +381,20 @@ void TranspositionTable::store(const thrawn::Position* pos, int depth, int score
 
         if (samePosition)
         {
-            if (flag != BOUND_EXACT && depth < extractTTDepth(old_data) - 2)
+            if (flag != BOUND_EXACT && depth < extractTTDepth(old_data) - TUNE_TT_KEEP)
             {
+                // Still in use, so it should not be the first to go.
+                if (SwTtRefresh && packed_age(old_data) != current)
+                {
+                    const uint64_t data = (old_data & ~(static_cast<uint64_t>(TTAgeMask) << TTAgeShift)) |
+                                          (static_cast<uint64_t>(current) << TTAgeShift);
+                    const uint64_t key = encode_key(pos->zobristKey, data,
+                                                    staticEval != no_hashmap_entry ? staticEval
+                                                                                   : decode_static_eval(old_key));
+                    candidate.smp_data.store(data, TTRelaxed);
+                    candidate.smp_key.store(key, TTRelaxed);
+                    return;
+                }
                 if (staticEval != no_hashmap_entry)
                     update_static_eval_key(candidate, pos->zobristKey, staticEval);
                 return;

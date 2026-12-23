@@ -43,7 +43,7 @@ constexpr int TT_MIN_MB      = 1;
 constexpr int TT_MAX_MB      = 16384;
 constexpr int NODE_COUNTER_BATCH = 1024;
 
-constexpr std::array<int, 6> PIECE_VALUES = {100, 320, 330, 500, 900, 20000};
+TUNABLE std::array<int, 6> PIECE_VALUES = {100, 320, 330, 500, 900, 20000};
 
 constexpr int SEARCH_ASPIRATION_WINDOW_DEPTH = 4;
 TUNABLE int SEARCH_ASPIRATION_WINDOW_SIZE = 12;
@@ -64,6 +64,11 @@ constexpr int SEARCH_CONTINUATION_HISTORY_NUMERATOR = 3;
 constexpr int SEARCH_CONTINUATION_HISTORY_DENOMINATOR = 4;
 // Continuation history looks 1 and 2 plies back; the older ply carries less.
 constexpr int SEARCH_CONTINUATION_HISTORY_PLIES = 2;
+#ifdef THRAWN_TUNE
+constexpr int SEARCH_CONTINUATION_HISTORY_KINDS = 2;
+#else
+constexpr int SEARCH_CONTINUATION_HISTORY_KINDS = 1;
+#endif
 constexpr int SEARCH_CONTINUATION_HISTORY_DECAY_NUMERATOR = 3;
 constexpr int SEARCH_CONTINUATION_HISTORY_DECAY_DENOMINATOR = 4;
 
@@ -96,7 +101,7 @@ TUNABLE int SEARCH_REVERSE_FUTILITY_MIN = 22;
 // outruns any real eval gap long before the depth matters.
 TUNABLE int SEARCH_RAZOR_DEPTH_FACTOR = 352;
 
-constexpr int SEARCH_NULL_MOVE_MIN_DEPTH = 3;
+TUNABLE int SEARCH_NULL_MOVE_MIN_DEPTH = 3;
 constexpr int SEARCH_NULL_MOVE_BASE_REDUCTION = 4;
 constexpr int SEARCH_NULL_MOVE_DEPTH_DIVISOR = 3;
 TUNABLE int SEARCH_NULL_MOVE_EVAL_DIVISOR = 120;
@@ -110,7 +115,7 @@ TUNABLE int SEARCH_FUTILITY_DEPTH_FACTOR = 153;
 
 // Late move pruning: (BASE + depth^2) / (2 - improving) over all moves seen.
 // The quadratic bounds its own reach, so no separate depth limit.
-constexpr int SEARCH_LATE_MOVE_PRUNING_BASE = 3;
+TUNABLE int SEARCH_LATE_MOVE_PRUNING_BASE = 3;
 
 TUNABLE int SEARCH_HISTORY_PRUNING_MAX_DEPTH = 6;
 TUNABLE int SEARCH_HISTORY_PRUNING_DEPTH_MARGIN = 5900;
@@ -122,13 +127,13 @@ constexpr int SEARCH_LMR_MIN_DEPTH = 2;
 constexpr int SEARCH_LMR_CUT_NODE_REDUCTION = 2;
 TUNABLE int SEARCH_LMR_QUIET_HISTORY_DIVISOR = 10900;
 TUNABLE int SEARCH_LMR_CAPTURE_HISTORY_DIVISOR = 4096;
-constexpr int SEARCH_LMR_HISTORY_CAP = 5;
+TUNABLE int SEARCH_LMR_HISTORY_CAP = 5;
 
-constexpr int SEARCH_SINGULAR_EXTENSION_MIN_DEPTH = 6;
+TUNABLE int SEARCH_SINGULAR_EXTENSION_MIN_DEPTH = 6;
 TUNABLE int SEARCH_SINGULAR_EXTENSION_DEPTH_MARGIN = 3;
 constexpr int SEARCH_SINGULAR_BETA_DEPTH_MARGIN = 1;
 TUNABLE int SEARCH_SINGULAR_DOUBLE_MARGIN = 14;
-constexpr int SEARCH_SINGULAR_NEGATIVE_EXTENSION = 2;
+TUNABLE int SEARCH_SINGULAR_NEGATIVE_EXTENSION = 2;
 
 TUNABLE int SEARCH_PROBCUT_MIN_DEPTH = 5;
 TUNABLE int SEARCH_PROBCUT_REDUCTION = 3;
@@ -198,6 +203,15 @@ TUNABLE int TUNE_VICTIM = 80;              // tenths
 TUNABLE int TUNE_CAPTURE_HISTORY = 100;    // percent
 TUNABLE int TUNE_ASPIRATION_GROWTH = 1000; // 3000ths
 TUNABLE int TUNE_TT_AGE = 8;               // plies one search is worth
+TUNABLE int TUNE_TT_KEEP = 2;              // plies deeper an entry must be to outlive a new one
+TUNABLE int TUNE_FAIL_LOW = 100;           // percent
+TUNABLE int TUNE_FAIL_LOW_MAIN = 50;       // percent of that for the from-to table
+TUNABLE int TUNE_LMR_CONT = 750;
+TUNABLE int TUNE_IIR_TT_GAP = 4;           // plies
+TUNABLE int TUNE_RFP_CORR = 50;            // percent of the correction
+TUNABLE int TUNE_CAPTURE_BONUS = 100;      // percent
+TUNABLE int TUNE_CAPTURE_MALUS = 100;      // percent
+TUNABLE int TUNE_SINGULAR_DEPTH = 50;      // percent
 
 // ----------------------------------------
 // Time management

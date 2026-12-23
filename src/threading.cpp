@@ -109,6 +109,7 @@ void ThreadData::clearHistory() {
     quiet_history = {};
     continuation_history = {};
     capture_history = {};
+    piece_to_history = {};
     correction_history = {};
     nonpawn_correction_history = {};
     minor_correction_history = {};
@@ -140,6 +141,8 @@ void ThreadData::resetThreadData() {
     reduction_stack.fill(0);
     cutoff_count.fill(0);
     tt_pv_stack.fill(false);
+    singular_reply.fill(0);
+    root_delta = 1;
 
     follow_pv_flag = false;
     nmpMinPly = 0;

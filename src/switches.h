@@ -35,6 +35,11 @@
     /* third set */                                                            \
     X(EvalHistLite) X(LmrZero) X(FailLowBig) X(FailLowCap) X(RfpTtPv)          \
     X(Optimism) X(AspAvg) X(LmrTtPvGood) X(Recapture) X(ExactBonus)            \
+    /* fourth set */                                                           \
+    X(SecondMove) X(SingularHist) X(FutCorr) X(RfpNoHit) X(LmrTtFail)          \
+    X(LmrTtScore) X(BonusTt) X(ThreatMake) X(LmrDelta) X(NoPvPrune)            \
+    X(ContHistKind) X(LmrBadSee) X(TtRefresh) X(CapHistPrune) X(RazorVerify)   \
+    X(PieceTo) X(QsCapHist)                                                    \
     /* moves every number a step up or down, see tune.cpp */                   \
     X(Vary)
 

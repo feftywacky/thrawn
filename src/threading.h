@@ -72,7 +72,7 @@ public:
                 std::array<std::array<int16_t, BOARD_SIZE>, HISTORY_SIZE>,
                 BOARD_SIZE>,
             HISTORY_SIZE>,
-        SEARCH_CONTINUATION_HISTORY_PLIES> continuation_history;
+        SEARCH_CONTINUATION_HISTORY_PLIES * SEARCH_CONTINUATION_HISTORY_KINDS> continuation_history;
     std::array<std::array<std::array<int16_t, HISTORY_SIZE>, BOARD_SIZE>, HISTORY_SIZE> capture_history;
     std::array<std::array<int16_t, SEARCH_CORRECTION_HISTORY_SIZE>, 2> correction_history;
     // [side to move][colour whose non-pawn pieces form the key][index]
@@ -108,6 +108,11 @@ public:
     std::array<int, MAX_DEPTH> reduction_stack;
     std::array<int, MAX_DEPTH + 4> cutoff_count;
     std::array<bool, MAX_DEPTH> tt_pv_stack;
+    // The move that refuted a singular search at this ply.
+    std::array<int, MAX_DEPTH> singular_reply;
+    std::array<std::array<int16_t, BOARD_SIZE>, HISTORY_SIZE> piece_to_history;
+    // Width of the root window in progress.
+    int root_delta;
 
     // Flags used for move ordering and search heuristics.
     bool follow_pv_flag;
