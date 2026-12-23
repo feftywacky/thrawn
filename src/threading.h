@@ -29,6 +29,9 @@ extern std::uint64_t search_hard_nodes;
 // Suppresses every "info"/"bestmove" line and the stdin poll during search.
 extern bool search_silent;
 
+constexpr int PAWN_HISTORY_SIZE = 1024;
+constexpr int LOW_PLY_HISTORY_SIZE = 4;
+
 // Squares the side not to move attacks, split by attacker class so move
 // ordering can tell a piece attacked by something cheaper than itself.
 struct ThreatInfo {
@@ -84,10 +87,21 @@ public:
             BOARD_SIZE>,
         HISTORY_SIZE> continuation_correction_history;
     std::array<std::array<int, BOARD_SIZE>, HISTORY_SIZE> counter_moves;
+    // [pawn structure][piece][to]
+    std::array<std::array<std::array<int16_t, BOARD_SIZE>, HISTORY_SIZE>, PAWN_HISTORY_SIZE>
+        pawn_history;
+    // [ply][from][to], for the few plies next to the root; one search only.
+    std::array<std::array<std::array<int16_t, BOARD_SIZE>, BOARD_SIZE>, LOW_PLY_HISTORY_SIZE>
+        low_ply_history;
     std::array<int, MAX_DEPTH> ply_moves;
     std::array<int, MAX_DEPTH> static_eval_stack;
     std::array<bool, MAX_DEPTH> in_check_stack;
     std::array<ThreatInfo, MAX_DEPTH> threats;
+    std::array<int, MAX_DEPTH> pawn_index;
+    std::array<int, MAX_DEPTH> move_count_stack;
+    std::array<int, MAX_DEPTH> reduction_stack;
+    std::array<int, MAX_DEPTH + 4> cutoff_count;
+    std::array<bool, MAX_DEPTH> tt_pv_stack;
 
     // Flags used for move ordering and search heuristics.
     bool follow_pv_flag;

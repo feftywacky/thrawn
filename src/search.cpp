@@ -10,6 +10,7 @@
 #include "uci.h" // for 'stopped' and 'communicate()'
 #include "globals.h"
 #include "constants.h"
+#include "switches.h"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -56,10 +57,31 @@ LmrTable lmr_table = build_lmr_table();
 const LmrTable lmr_table = build_lmr_table();
 #endif
 
+// The same curve in 1024ths of a ply, so a node's adjustments add up before the
+// one truncation at the end.
+using LmrFineTable = std::array<std::array<int16_t, SEARCH_LMR_TABLE_MOVES>, MAX_DEPTH + 1>;
+LmrFineTable build_lmr_fine_table() {
+    LmrFineTable table{};
+    for (int depth = 1; depth <= MAX_DEPTH; ++depth)
+        for (int move = 1; move < SEARCH_LMR_TABLE_MOVES; ++move)
+            table[depth][move] = static_cast<int16_t>(
+                1024 * (SEARCH_LMR_TABLE_BASE + std::log(static_cast<double>(depth)) *
+                                                    std::log(static_cast<double>(move)) /
+                                                    SEARCH_LMR_TABLE_DIVISOR));
+    return table;
+}
+LmrFineTable lmr_fine_table = build_lmr_fine_table();
+
 int lmr_table_reduction(int depth, int move_number) {
     const int d = std::clamp(depth, 0, MAX_DEPTH);
     const int m = std::clamp(move_number, 0, SEARCH_LMR_TABLE_MOVES - 1);
     return lmr_table[d][m];
+}
+
+int lmr_fine_reduction(int depth, int move_number) {
+    const int d = std::clamp(depth, 0, MAX_DEPTH);
+    const int m = std::clamp(move_number, 0, SEARCH_LMR_TABLE_MOVES - 1);
+    return lmr_fine_table[d][m];
 }
 
 // Node type as the parent decided it, not as the static eval guesses it.
@@ -73,7 +95,7 @@ struct NodeContext {
 // step off the margin so the cutoff fires sooner.
 int reverse_futility_margin(int depth, const NodeContext& context) {
     const int trend = context.improving + context.opponentWorsening;
-    return std::max(SEARCH_REVERSE_FUTILITY_DEPTH_MUL * (depth - trend),
+    return std::max((SwRfpTight ? 66 : SEARCH_REVERSE_FUTILITY_DEPTH_MUL) * (depth - trend),
                     SEARCH_REVERSE_FUTILITY_MIN);
 }
 
@@ -84,7 +106,7 @@ int razor_margin(int depth) {
 int null_move_reduction(int depth, int static_eval, int beta,
                         const NodeContext& context) {
     const int eval_margin = std::max(0, static_eval - beta);
-    int reduction = SEARCH_NULL_MOVE_BASE_REDUCTION +
+    int reduction = SEARCH_NULL_MOVE_BASE_REDUCTION + (SwNmpDeeper ? 1 : 0) +
                     depth / SEARCH_NULL_MOVE_DEPTH_DIVISOR;
     reduction += std::min(SEARCH_NULL_MOVE_EVAL_BONUS_MAX,
                           eval_margin / SEARCH_NULL_MOVE_EVAL_DIVISOR);
@@ -99,6 +121,8 @@ int futility_margin(int lmr_depth) {
     if (lmr_depth < 0) {
         lmr_depth = 0;
     }
+    if (SwFutTight)
+        return 110 + 105 * lmr_depth;
     return SEARCH_FUTILITY_BASE_MARGIN + SEARCH_FUTILITY_DEPTH_FACTOR * lmr_depth;
 }
 
@@ -560,6 +584,20 @@ int continuation_history_score(ThreadData* td, int ply, int move) {
                                          [get_move_piece(move)]
                                          [get_move_target(move)];
     }
+    // Our own moves four and six plies back share the two-ply table.
+    for (int back = 4; back <= 6; back += 2) {
+        if (!(back == 4 ? SwCont4 : SwCont6))
+            continue;
+        const int previousMove = previous_ply_move(td, ply, back);
+        if (previousMove == 0)
+            continue;
+        const int entry = td->continuation_history[1]
+                                                  [get_move_piece(previousMove)]
+                                                  [get_move_target(previousMove)]
+                                                  [get_move_piece(move)]
+                                                  [get_move_target(move)];
+        score += back == 4 ? entry : entry / 2;
+    }
     return score;
 }
 
@@ -589,6 +627,8 @@ ThreatInfo compute_threats(thrawn::Position* pos, int them) {
 
 void set_threats(ThreadData* td, thrawn::Position* pos) {
     td->threats[pos->ply] = compute_threats(pos, pos->colour_to_move ^ 1);
+    if (SwPawnHist)
+        td->pawn_index[pos->ply] = correction_history_index(pos) & (PAWN_HISTORY_SIZE - 1);
 }
 
 int& quiet_history_entry(ThreadData* td, int side, int ply, int move) {
@@ -600,7 +640,10 @@ int& quiet_history_entry(ThreadData* td, int side, int ply, int move) {
 
 int quiet_history_score(ThreadData* td, int side, int ply, int move) {
     const int fromTo = quiet_history_entry(td, side, ply, move);
-    return 2 * fromTo + continuation_history_score(td, ply, move);
+    int score = 2 * fromTo + continuation_history_score(td, ply, move);
+    if (SwPawnHist)
+        score += td->pawn_history[td->pawn_index[ply]][get_move_piece(move)][get_move_target(move)];
+    return score;
 }
 
 void update_continuation_history(ThreadData* td, int ply, int move, int bonus) {
@@ -621,10 +664,34 @@ void update_continuation_history(ThreadData* td, int ply, int move, int bonus) {
                                                      [get_move_target(move)],
                              weight);
     }
+    for (int back = 4; back <= 6; back += 2) {
+        if (!(back == 4 ? SwCont4 : SwCont6))
+            continue;
+        const int previousMove = previous_ply_move(td, ply, back);
+        if (previousMove == 0)
+            continue;
+        update_history_entry(td->continuation_history[1]
+                                                     [get_move_piece(previousMove)]
+                                                     [get_move_target(previousMove)]
+                                                     [get_move_piece(move)]
+                                                     [get_move_target(move)],
+                             back == 4 ? bonus / 2 : bonus * 3 / 8);
+    }
+}
+
+void update_pawn_history(ThreadData* td, int ply, int move, int bonus) {
+    if (SwPawnHist)
+        update_history_entry(td->pawn_history[td->pawn_index[ply]][get_move_piece(move)]
+                                             [get_move_target(move)],
+                             bonus);
 }
 
 void update_quiet_history(ThreadData* td, int side, int ply, int move, int bonus) {
     update_history_entry(quiet_history_entry(td, side, ply, move), bonus);
+    update_pawn_history(td, ply, move, bonus);
+    if (SwLowPly && ply < LOW_PLY_HISTORY_SIZE)
+        update_history_entry(td->low_ply_history[ply][get_move_source(move)][get_move_target(move)],
+                             bonus);
     update_continuation_history(td, ply, move,
                                 bonus * SEARCH_CONTINUATION_HISTORY_NUMERATOR /
                                     SEARCH_CONTINUATION_HISTORY_DENOMINATOR);
@@ -714,10 +781,28 @@ void update_counter_move(ThreadData* td, int ply, int move) {
 // Base reduction from the log table, then the usual node-type and history
 // adjustments. History is scaled continuously rather than in fixed steps so a
 // move with a strong record can buy most of its depth back.
+// `extra` carries the switched adjustments, in whole plies.
 int late_move_reduction(int depth, int move_number, bool is_pv_node, bool tt_pv,
                         bool is_counter, bool gives_check, bool is_capture,
-                        int history, const NodeContext& context) {
-    int reduction = lmr_table_reduction(depth, move_number);
+                        int history, const NodeContext& context, int extra) {
+    if (SwLmrFrac || SwLmrMore || SwLmrExtend) {
+        const int more = SwLmrMore ? 256 : 0;
+        int fine = SwLmrFrac ? lmr_fine_reduction(depth, move_number) + more
+                             : (lmr_fine_reduction(depth, move_number) + more) / 1024 * 1024;
+        fine += 1024 * ((context.cutNode ? SEARCH_LMR_CUT_NODE_REDUCTION - tt_pv : 0) -
+                        is_pv_node + !context.improving - gives_check - is_counter + extra);
+        const int scale = is_capture ? SEARCH_LMR_CAPTURE_HISTORY_DIVISOR
+                                     : SEARCH_LMR_QUIET_HISTORY_DIVISOR;
+        fine -= SwLmrFrac ? std::clamp(1024 * history / scale, -1024 * SEARCH_LMR_HISTORY_CAP,
+                                       1024 * SEARCH_LMR_HISTORY_CAP)
+                          : 1024 * std::clamp(history / scale, -SEARCH_LMR_HISTORY_CAP,
+                                              SEARCH_LMR_HISTORY_CAP);
+        // A move with an outstanding record may go one ply past full depth.
+        const int least = SwLmrExtend && (context.cutNode || is_pv_node) ? -1 : 0;
+        return std::clamp(fine / 1024, least, std::max(0, depth - 1));
+    }
+
+    int reduction = lmr_table_reduction(depth, move_number) + extra;
 
     // A former PV node pays a smaller cut-node penalty: the line has been worth
     // searching before, so it should not be thrown away as cheaply.
@@ -974,10 +1059,11 @@ int quiet_move_score(ThreadData* td, int side, int ply, int move) {
                             : type == ROOK  ? (t.byPawn | t.byMinor)
                                             : t.byPawn;
     const int value = piece_value(piece);
+    const int halve = SwThreatHalf ? 1 : 0;
     if (byLesser & square_bb(get_move_target(move)))
-        score -= SEARCH_THREAT_ENTER_PENALTY * value;
+        score -= (SEARCH_THREAT_ENTER_PENALTY * value) >> halve;
     else if (byLesser & square_bb(get_move_source(move)))
-        score += SEARCH_THREAT_ESCAPE_BONUS * value;
+        score += (SEARCH_THREAT_ESCAPE_BONUS * value) >> halve;
     return score;
 }
 
@@ -1251,12 +1337,16 @@ public:
             stage == Stage::CounterMove || stage == Stage::GenerateQuiets ||
             stage == Stage::Quiets) {
             stage = Stage::BadTacticals;
+        } else if (stage == Stage::BadQuiets) {
+            stage = Stage::Done;
         }
         quietsSkipped = true;
     }
 
     // True while handing out the history-ordered quiets.
-    bool in_quiet_stage() const { return stage == Stage::Quiets; }
+    bool in_quiet_stage() const {
+        return stage == Stage::Quiets || stage == Stage::BadQuiets;
+    }
 
     bool next(PickedMove& picked) {
         while (stage != Stage::Done) {
@@ -1286,19 +1376,19 @@ public:
                     break;
                 case Stage::Killer1:
                     stage = Stage::Killer2;
-                    if (try_special_quiet(td->killer_moves[0][pos->ply], picked)) {
+                    if (!SwNoKillers && try_special_quiet(td->killer_moves[0][pos->ply], picked)) {
                         return true;
                     }
                     break;
                 case Stage::Killer2:
                     stage = Stage::CounterMove;
-                    if (try_special_quiet(td->killer_moves[1][pos->ply], picked)) {
+                    if (!SwNoKillers && try_special_quiet(td->killer_moves[1][pos->ply], picked)) {
                         return true;
                     }
                     break;
                 case Stage::CounterMove:
                     stage = Stage::GenerateQuiets;
-                    if (try_special_quiet(counter_move(), picked)) {
+                    if (!SwNoCounter && try_special_quiet(counter_move(), picked)) {
                         return true;
                     }
                     break;
@@ -1307,6 +1397,14 @@ public:
                     stage = Stage::Quiets;
                     break;
                 case Stage::Quiets:
+                    if (SwBadQuiets && quietIndex < quietMoves.size()) {
+                        // The rest have a poor record: losing captures first.
+                        const std::size_t best = select_best(quietMoves, quietIndex);
+                        if (quietMoves[best].score < kBadQuietScore) {
+                            stage = Stage::BadTacticals;
+                            break;
+                        }
+                    }
                     if (next_scored(quietMoves, quietIndex, picked)) {
                         return true;
                     }
@@ -1314,6 +1412,12 @@ public:
                     break;
                 case Stage::BadTacticals:
                     if (next_scored(badTacticals, badIndex, picked)) {
+                        return true;
+                    }
+                    stage = SwBadQuiets && !quietsSkipped ? Stage::BadQuiets : Stage::Done;
+                    break;
+                case Stage::BadQuiets:
+                    if (next_scored(quietMoves, quietIndex, picked)) {
                         return true;
                     }
                     stage = Stage::Done;
@@ -1338,8 +1442,11 @@ private:
         GenerateQuiets,
         Quiets,
         BadTacticals,
+        BadQuiets,
         Done
     };
+
+    static constexpr int kBadQuietScore = -7000;
 
     thrawn::Position* pos;
     ThreadData* td;
@@ -1357,6 +1464,8 @@ private:
     std::size_t quietIndex = 0;
     std::array<int, 8> triedMoves;  // only [0, triedCount) is ever read
     int triedCount = 0;
+    // Squares from which each piece type would give check, for quiet ordering.
+    std::array<uint64_t, 6> checkSquares;
 
     bool includes_quiets() const {
         return moveType == all_moves || moveType == only_quiets;
@@ -1458,7 +1567,15 @@ private:
             !move_passes_fast_legal_filter(pos, move, legality)) {
             return;
         }
-        quietMoves.push_back({move, quiet_move_score(td, pos->colour_to_move, pos->ply, move), 0, false});
+        int score = quiet_move_score(td, pos->colour_to_move, pos->ply, move);
+        if (SwLowPly && pos->ply < LOW_PLY_HISTORY_SIZE)
+            score += 4 * td->low_ply_history[pos->ply][get_move_source(move)][get_move_target(move)] /
+                     (1 + pos->ply);
+        if (SwCheckBonus &&
+            (checkSquares[get_move_piece(move) % 6] & square_bb(get_move_target(move))) &&
+            static_exchange_eval(pos, move) >= -75)
+            score += 8000;
+        quietMoves.push_back({move, score, 0, false});
     }
 
     void generate_tacticals() {
@@ -1469,6 +1586,20 @@ private:
     void generate_quiets() {
         if (quietsSkipped || !includes_quiets()) {
             return;
+        }
+
+        if (SwCheckBonus) {
+            const int enemy = pos->colour_to_move ^ 1;
+            const uint64_t king = pos->piece_bitboards[enemy == white ? K : k];
+            checkSquares.fill(0ULL);
+            if (king) {
+                const int square = get_lsb_index(king);
+                checkSquares[PAWN] = pos->pawn_attacks[enemy][square];
+                checkSquares[KNIGHT] = pos->knight_attacks[square];
+                checkSquares[BISHOP] = get_bishop_attacks(pos, square, pos->occupancies[both]);
+                checkSquares[ROOK] = get_rook_attacks(pos, square, pos->occupancies[both]);
+                checkSquares[QUEEN] = checkSquares[BISHOP] | checkSquares[ROOK];
+            }
         }
 
         MoveList moves(score_quiet_move, this);
@@ -1488,7 +1619,11 @@ private:
             if (should_classify_capture_with_see(scored.move)) {
                 scored.seeScore = static_exchange_eval(pos, scored.move);
                 scored.seeKnown = true;
-                if (scored.seeScore < 0) {
+                const int least = SwGoodCapHist
+                    ? -(piece_value(capture_history_victim(pos, scored.move)) * 7 / 18 +
+                        capture_history_score(td, pos, scored.move) / 57)
+                    : 0;
+                if (scored.seeScore < least) {
                     scored.score = bad_capture_score(pos, td, scored.move, scored.seeScore);
                     badTacticals.push_back(scored);
                     continue;
@@ -1505,6 +1640,82 @@ private:
 
 int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
                  int beta, bool cutNode, int excludedMove);
+
+// Moves between two positions of the game, found by the difference of their
+// keys: every reversible move of every piece, in a cuckoo hash table.
+struct CuckooTable {
+    std::array<uint64_t, 8192> keys{};
+    std::array<uint16_t, 8192> squares{};
+
+    static int first(uint64_t key) { return static_cast<int>(key & 0x1fff); }
+    static int second(uint64_t key) { return static_cast<int>((key >> 16) & 0x1fff); }
+
+    explicit CuckooTable(const thrawn::Position* pos) {
+        for (int piece = P; piece <= k; ++piece) {
+            const int type = piece % 6;
+            if (type == PAWN)
+                continue;
+            for (int a = 0; a < 64; ++a) {
+                const uint64_t reach = type == KNIGHT ? pos->knight_attacks[a]
+                                     : type == BISHOP ? get_bishop_attacks(pos, a, 0ULL)
+                                     : type == ROOK   ? get_rook_attacks(pos, a, 0ULL)
+                                     : type == QUEEN  ? get_queen_attacks(pos, a, 0ULL)
+                                                      : pos->king_attacks[a];
+                for (int b = a + 1; b < 64; ++b) {
+                    if (!(reach & square_bb(b)))
+                        continue;
+                    uint64_t key = pos->piece_hashkey[piece][a] ^ pos->piece_hashkey[piece][b] ^
+                                   pos->colour_to_move_hashkey;
+                    uint16_t move = static_cast<uint16_t>(a | (b << 6));
+                    int slot = first(key);
+                    while (true) {
+                        std::swap(keys[slot], key);
+                        std::swap(squares[slot], move);
+                        if (move == 0)
+                            break;
+                        slot = slot == first(key) ? second(key) : first(key);
+                    }
+                }
+            }
+        }
+    }
+};
+
+// Can the side to move repeat an earlier position with its next move?
+bool upcoming_repetition(const thrawn::Position* pos) {
+    if (pos->fifty_move < 3)
+        return false;
+
+    static const CuckooTable cuckoo(pos);
+    // repetition_table[repetition_index - k] is the position k + 1 plies back.
+    const int oldest = std::max(0, pos->repetition_index - pos->fifty_move + 1);
+    for (int back = 3; pos->repetition_index - back + 1 >= oldest; back += 2) {
+        // Nothing before a null move is reachable by moving back.
+        if ((back <= pos->ply && (pos->undo_stack[pos->ply - back + 1].move == 0 ||
+                                  pos->undo_stack[pos->ply - back + 2].move == 0)) ||
+            (back == 3 && pos->ply >= 1 && pos->undo_stack[pos->ply].move == 0))
+            return false;
+        const uint64_t difference =
+            pos->zobristKey ^ pos->repetition_table[pos->repetition_index - back + 1];
+        int slot = CuckooTable::first(difference);
+        if (cuckoo.keys[slot] != difference) {
+            slot = CuckooTable::second(difference);
+            if (cuckoo.keys[slot] != difference)
+                continue;
+        }
+        const int a = cuckoo.squares[slot] & 63;
+        const int b = cuckoo.squares[slot] >> 6;
+        if (pos->between_bb[a][b] & pos->occupancies[both])
+            continue;
+        const int piece = pos->mailbox[a] >= 0 ? pos->mailbox[a] : pos->mailbox[b];
+        if (piece < 0 || (piece < p) != (pos->colour_to_move == white))
+            continue;
+        if (SwRepStrict && back >= pos->ply)
+            continue;
+        return true;
+    }
+    return false;
+}
 
 } // namespace
 
@@ -1563,6 +1774,23 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
         td->killer_moves[0][pos->ply + 2] = 0;
         td->killer_moves[1][pos->ply + 2] = 0;
     }
+    td->cutoff_count[pos->ply + 2] = 0;
+
+    // How far the parent reduced this node; read once, so that nothing else
+    // searched from the same parent sees it.
+    int priorReduction = 0;
+    if (pos->ply)
+    {
+        priorReduction = td->reduction_stack[pos->ply - 1];
+        td->reduction_stack[pos->ply - 1] = 0;
+    }
+
+    if (SwCuckoo && pos->ply && alpha < 0 && upcoming_repetition(pos))
+    {
+        alpha = draw_score(td);
+        if (alpha >= beta)
+            return alpha;
+    }
 
     if (pos->ply && isRepetition(pos))
         return draw_score(td);
@@ -1585,7 +1813,7 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
 
     // Check extension, applied before the TT probe so the stored entry matches
     // the depth actually searched.
-    if (inCheck)
+    if (inCheck && !SwNoCheckExt)
         depth += SEARCH_CHECK_EXTENSION;
 
     if (depth <= 0)
@@ -1604,13 +1832,31 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
     const bool ttPv = isPvNode || (ttHit && ttWasPv);
     // Close to the 50-move horizon a stored score may belong to a line that is
     // now a draw, so do not trust it for a cutoff.
-    if (ttHit && !excludedNode && ttDepth >= depth && !isPvNode &&
+    td->tt_pv_stack[pos->ply] = ttPv;
+    const int previousMove = previous_ply_move(td, pos->ply);
+    const bool previousQuiet = previousMove != 0 && is_quiet_move(previousMove);
+    if (ttHit && !excludedNode &&
+        ttDepth >= depth + (SwTtHighDepth && ttScore >= beta) && !isPvNode &&
+        (!SwTtCutNode || depth > 5 || cutNode == (ttScore >= beta)) &&
         pos->fifty_move < 90)
     {
         if (ttFlag == BOUND_EXACT
             || (ttFlag == BOUND_LOWER && ttScore >= beta)
             || (ttFlag == BOUND_UPPER && ttScore <= alpha))
+        {
+            if (ttScore >= beta)
+            {
+                if (SwTtCutHist && ttMove && is_quiet_move(ttMove))
+                {
+                    set_threats(td, pos);
+                    update_quiet_history(td, pos->colour_to_move, pos->ply, ttMove,
+                                         std::min(history_bonus(depth), 1100));
+                }
+                if (SwPrevMalus && previousQuiet && td->move_count_stack[pos->ply - 1] <= 3)
+                    update_continuation_history(td, pos->ply - 1, previousMove, -1200);
+            }
             return ttScore;
+        }
     }
 
     count_node(td);
@@ -1618,6 +1864,8 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
     if (!inCheck)
     {
         raw_static_eval = evaluate_static(pos, ttStaticEval, ttHit);
+        if (SwEvalTt && !ttHit && !excludedNode)
+            tt->store(pos, 0, 0, BOUND_NONE, 0, raw_static_eval, ttPv);
         static_eval = corrected_static_eval(pos, raw_static_eval, correction_value(td, pos));
     }
     else
@@ -1632,6 +1880,29 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
     td->in_check_stack[pos->ply] = inCheck;
 
     nodeContext = make_node_context(td, pos->ply, static_eval, cutNode);
+
+    if (pos->ply && !inCheck && !excludedNode &&
+        td->static_eval_stack[pos->ply - 1] != no_hashmap_entry)
+    {
+        // What the previous move did to the evaluation, from this side's view:
+        // negative when it gained for the side that played it.
+        const int swing = static_eval + td->static_eval_stack[pos->ply - 1];
+        if (SwEvalHist && previousQuiet && !td->in_check_stack[pos->ply - 1])
+        {
+            const int bonus = std::clamp(-20 * swing, -2000, 2000) + 600;
+            update_history_entry(quiet_history_entry(td, pos->colour_to_move ^ 1, pos->ply - 1,
+                                                     previousMove),
+                                 bonus);
+            update_pawn_history(td, pos->ply - 1, previousMove, bonus);
+        }
+        if (SwHindsight)
+        {
+            if (priorReduction >= 3 && !nodeContext.opponentWorsening)
+                ++depth;
+            else if (priorReduction >= 1 && depth >= 2 && swing > 95)
+                --depth;
+        }
+    }
 
     // A TT score whose bound points the same way is a better estimate of this
     // node than the static eval, so pruning uses it. static_eval keeps the
@@ -1658,6 +1929,7 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
     if (!excludedNode && !inCheck && !ttPv &&
         depth <= SEARCH_REVERSE_FUTILITY_MAX_DEPTH && eval >= beta &&
         !is_mate_score(beta) && !is_mate_score(eval) &&
+        (!SwRfpTtMove || !ttMove || !is_quiet_move(ttMove)) &&
         eval - reverse_futility_margin(depth, nodeContext) >= beta)
     {
         return (eval + beta) / 2;
@@ -1671,6 +1943,7 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
     if (!excludedNode && !inCheck && cutNode && depth >= SEARCH_NULL_MOVE_MIN_DEPTH &&
         eval >= beta && ourNonPawnMaterial && previous_ply_move(td, pos->ply) != 0 &&
         pos->ply >= td->nmpMinPly &&
+        (!SwNmpMargin || static_eval >= beta + 150 - 10 * depth) &&
         !is_mate_score(beta) && !is_mate_score(eval))
     {
         pos->ply++;
@@ -1717,11 +1990,15 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
         }
     }
 
+    if (SwImprovingBeta && !inCheck && static_eval >= beta)
+        nodeContext.improving = true;
+
     // ProbCut
-    const int probCutDepth = depth - 1 - SEARCH_PROBCUT_REDUCTION;
+    const int probCutDepth = SwProbcutShallow ? std::max(0, depth - 5)
+                                              : depth - 1 - SEARCH_PROBCUT_REDUCTION;
     const int probCutMargin = probcut_margin(nodeContext);
     if (!excludedNode && !inCheck && !isPvNode && ourNonPawnMaterial &&
-        depth >= SEARCH_PROBCUT_MIN_DEPTH && probCutDepth > 0 &&
+        (SwProbcutShallow ? depth >= 3 : depth >= SEARCH_PROBCUT_MIN_DEPTH && probCutDepth > 0) &&
         !is_mate_score(beta) && beta < mateScore - probCutMargin)
     {
         const int probCutBeta = beta + probCutMargin;
@@ -1767,7 +2044,7 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
                 td->follow_pv_flag = false;
 
                 score = -quiescence(pos, td, -probCutBeta, -probCutBeta + 1);
-                if (score >= probCutBeta)
+                if (score >= probCutBeta && probCutDepth > 0)
                 {
                     score = -negamax_impl(pos, td, probCutDepth, -probCutBeta,
                                           -probCutBeta + 1, !cutNode, 0);
@@ -1790,6 +2067,8 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
                     // qsearch screen, so record the bound at that verified depth.
                     tt->store(pos, probCutDepth + 1, score, BOUND_LOWER, move,
                               raw_static_eval, ttPv);
+                    if (SwProbcutShallow && !is_mate_score(score))
+                        return score - (probCutBeta - beta);
                     return score;
                 }
             }
@@ -1801,11 +2080,18 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
     // search would waste effort. Reduce one ply; the shallower search seeds the
     // TT with a move for the re-search. Placed after all eval-based pruning so
     // those see the true depth.
-    if (!excludedNode && ttMove == 0 && depth >= SEARCH_IIR_MIN_DEPTH &&
-        (isPvNode || cutNode))
+    if (!excludedNode && (ttMove == 0 || (SwIirTtDepth && ttDepth + 4 < depth)) &&
+        depth >= SEARCH_IIR_MIN_DEPTH && (isPvNode || cutNode))
     {
         depth -= SEARCH_IIR_REDUCTION;
     }
+
+    // The table already holds a fail-high far above beta from a search almost
+    // as deep as this one would be.
+    if (SwSmallProbcut && !excludedNode && !isPvNode && ttHit && ttDepth >= depth - 4 &&
+        (ttFlag == BOUND_LOWER || ttFlag == BOUND_EXACT) && !is_mate_score(ttScore) &&
+        !is_mate_score(beta) && ttScore >= beta + 220 && pos->fifty_move < 90)
+        return beta + 220;
 
     // Only quiet ordering and quiet history at this ply read the threats, so they
     // are computed here, after every pruning step that can return without them.
@@ -1849,17 +2135,24 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
             ? quiet_history_score(td, parentSide, parentPly, move)
             : capture_history_score(td, pos, move);
 
+        // Taking something valuable is worth looking at more deeply.
+        const int victimCredit =
+            SwLmrVictim && captureMove ? 7 * piece_value(capture_history_victim(pos, move)) : 0;
+
         // Depth the reduced search would run at, which is what the shallow
         // pruning margins are calibrated against.
         const int historyDivisor = quietMove ? SEARCH_LMR_QUIET_HISTORY_DIVISOR
                                              : SEARCH_LMR_CAPTURE_HISTORY_DIVISOR;
-        const int estimatedReduction =
-            lmr_table_reduction(depth, move_count) + !nodeContext.improving -
-            std::clamp(history / historyDivisor, -SEARCH_LMR_HISTORY_CAP,
-                       SEARCH_LMR_HISTORY_CAP);
+        const int estimatedReduction = SwLmrFrac
+            ? (lmr_fine_reduction(depth, move_count) + 1024 * !nodeContext.improving -
+               std::clamp(1024 * history / historyDivisor, -1024 * SEARCH_LMR_HISTORY_CAP,
+                          1024 * SEARCH_LMR_HISTORY_CAP)) / 1024
+            : lmr_table_reduction(depth, move_count) + !nodeContext.improving -
+              std::clamp(history / historyDivisor, -SEARCH_LMR_HISTORY_CAP,
+                         SEARCH_LMR_HISTORY_CAP);
         const int lmrDepth = std::max(0, depth - estimatedReduction);
 
-        if (!excludedNode && pos->ply && !inCheck && ourNonPawnMaterial &&
+        if (!excludedNode && pos->ply && (!inCheck || SwPruneInCheck) && ourNonPawnMaterial &&
             moves_searched > 0 && !is_mate_score(bestScore))
         {
             // Late move pruning: stop generating quiets once the move count is
@@ -1872,10 +2165,11 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
             // is exactly the kind of move the quiet margins would throw away.
             if (!quietMove || gives_check())
             {
-                if (captureMove && !get_promoted_piece(move) && !gives_check() &&
+                if (!inCheck && captureMove && !get_promoted_piece(move) && !gives_check() &&
                     lmrDepth <= SEARCH_CAPTURE_FUTILITY_MAX_DEPTH &&
-                    eval + SEARCH_CAPTURE_FUTILITY_BASE +
-                        SEARCH_CAPTURE_FUTILITY_DEPTH_FACTOR * lmrDepth +
+                    eval + (SwCapFutTight ? 160 + 120 * lmrDepth
+                                          : SEARCH_CAPTURE_FUTILITY_BASE +
+                                                SEARCH_CAPTURE_FUTILITY_DEPTH_FACTOR * lmrDepth) +
                         piece_value(capture_history_victim(pos, move)) <= alpha)
                     continue;
 
@@ -1884,15 +2178,22 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
                     const int seeScore = picked.seeKnown
                         ? picked.seeScore
                         : static_exchange_eval(pos, move);
-                    if (seeScore < -SEARCH_SEE_PRUNE_CAPTURE_MARGIN * depth)
+                    const int seeRecord = SwSeeCapHist && captureMove
+                        ? std::clamp(history / 100, -65 * depth, 65 * depth)
+                        : 0;
+                    if (seeScore < -SEARCH_SEE_PRUNE_CAPTURE_MARGIN * depth - seeRecord)
                         continue;
                 }
             }
             else
             {
-                if (lmrDepth <= SEARCH_FUTILITY_MAX_DEPTH &&
+                if (!inCheck && lmrDepth <= SEARCH_FUTILITY_MAX_DEPTH &&
                     eval + futility_margin(lmrDepth) <= alpha)
                 {
+                    // The bound this node reports may not claim less than what
+                    // the skipped move was credited with.
+                    if (SwFutilityBest && !is_mate_score(eval + futility_margin(lmrDepth)))
+                        bestScore = std::max(bestScore, eval + futility_margin(lmrDepth));
                     // Quiets after this one in the history-ordered stage score no
                     // better, so they would be pruned too. A killer or counter
                     // move says nothing about the quiets still to come.
@@ -1909,7 +2210,7 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
 
                 if (depth <= SEARCH_SEE_PRUNE_MAX_DEPTH &&
                     static_exchange_eval(pos, move) <
-                        -SEARCH_SEE_PRUNE_QUIET_MARGIN * lmrDepth * lmrDepth)
+                        -(SwSeeQuietTight ? 14 : SEARCH_SEE_PRUNE_QUIET_MARGIN) * lmrDepth * lmrDepth)
                 {
                     continue;
                 }
@@ -1918,16 +2219,18 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
 
         // Singular extensions
         int extension = 0;
-        if (!excludedNode && pos->ply > 0 && move == ttMove && !inCheck &&
+        if (!excludedNode && pos->ply > 0 && move == ttMove && (!inCheck || SwSingularCheck) &&
             depth >= SEARCH_SINGULAR_EXTENSION_MIN_DEPTH + ttPv &&
             pos->ply < 2 * td->root_depth &&
             ttHit && ttDepth >= depth - SEARCH_SINGULAR_EXTENSION_DEPTH_MARGIN &&
             (ttFlag == BOUND_LOWER || ttFlag == BOUND_EXACT) &&
             !is_mate_score(ttScore))
         {
+            const int singularMargin = !SwSingularTight ? SEARCH_SINGULAR_BETA_DEPTH_MARGIN * depth
+                                     : ttPv && !isPvNode ? 5 * depth / 4
+                                                         : depth / 2;
             const int singularBeta =
-                std::max(-SEARCH_INFINITY + 1,
-                         ttScore - SEARCH_SINGULAR_BETA_DEPTH_MARGIN * depth);
+                std::max(-SEARCH_INFINITY + 1, ttScore - singularMargin);
             const int singularDepth = std::max(1, (depth - 1) / 2);
 
             const bool savedFollowPv = td->follow_pv_flag;
@@ -1959,7 +2262,11 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
                 // move here by a wide margin, so spend a second ply on it.
                 if (!isPvNode && singularScore < singularBeta - SEARCH_SINGULAR_DOUBLE_MARGIN)
                     extension = 2;
+                if (SwTriple && !isPvNode && quietMove && singularScore < singularBeta - 45)
+                    extension = 3;
             }
+            else if (SwMulticutScore && singularScore >= beta && !is_mate_score(singularScore))
+                return singularScore;
             // Multi-cut: some move other than the TT move already reaches
             // singularBeta, and the TT move is worth at least ttScore. Two moves
             // at or above beta is enough to cut without searching anything else.
@@ -1967,6 +2274,8 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
                 return singularBeta;
             // The TT move is not singular and the table already proves a
             // fail-high, so other moves are likely just as good.
+            else if (SwSingularNeg3 && ttScore >= beta)
+                extension = -3;
             else if (ttScore >= beta || cutNode)
                 extension = -SEARCH_SINGULAR_NEGATIVE_EXTENSION;
         }
@@ -1983,7 +2292,10 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
         }
         tt->prefetch(pos->zobristKey);
         td->ply_moves[parentPly] = move;
-        const int childDepth = depth - 1 + extension;
+        td->move_count_stack[parentPly] = move_count;
+        int childDepth = depth - 1 + extension;
+        if (SwSingularDepthUp && extension > 0 && depth < MAX_DEPTH - 1)
+            ++depth;
 
         // Root only: this move's subtree cost, for the time manager's node
         // effort term.
@@ -2011,7 +2323,7 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
             bool firstPassSearched = true;
 
             const int lmrFirstMove = SEARCH_LMR_FIRST_MOVE +
-                                     (parentPly == 0 ? SEARCH_LMR_ROOT_EXTRA_MOVES : 0);
+                                     (parentPly == 0 && !SwRootLmr ? SEARCH_LMR_ROOT_EXTRA_MOVES : 0);
 
             if (moves_searched >= lmrFirstMove && depth >= SEARCH_LMR_MIN_DEPTH)
             {
@@ -2021,13 +2333,27 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
                         get_lsb_index(pos->piece_bitboards[K]) :
                         get_lsb_index(pos->piece_bitboards[k])),
                     pos->colour_to_move ^ 1);
-                const bool counterMove = quietMove && is_counter_move(td, parentPly, move);
+                const bool counterMove =
+                    !SwNoCounter && quietMove && is_counter_move(td, parentPly, move);
+
+                int extra = 0;
+                if (SwLmrTtCapture && ttMove && !is_quiet_move(ttMove))
+                    ++extra;
+                if (SwLmrCutoffs && td->cutoff_count[parentPly + 1] > 2)
+                    ++extra;
+                if (SwLmrTtPv && ttPv)
+                    --extra;
+                if (SwLmrNoTtMove && cutNode && !ttMove)
+                    ++extra;
 
                 const int reduction =
                     late_move_reduction(depth, move_count, isPvNode, ttPv, counterMove,
-                                        childInCheck, captureMove, history, nodeContext);
+                                        childInCheck, captureMove, history + victimCredit,
+                                        nodeContext, extra);
                 firstPassDepth = std::max(1, childDepth - reduction);
+                td->reduction_stack[parentPly] = childDepth - firstPassDepth;
                 score = search_child(firstPassDepth, -alpha - 1, -alpha, true);
+                td->reduction_stack[parentPly] = 0;
             }
             else
             {
@@ -2040,8 +2366,21 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
                 // Re-search at full depth unless the first pass already was that
                 // search (reduction 0, or no first pass), in which case repeating
                 // it would re-walk an identical subtree for an identical answer.
+                if (SwDeeper && firstPassSearched && firstPassDepth < childDepth)
+                {
+                    // How clearly the reduced search beat the best score so far
+                    // decides how much the confirmation is worth.
+                    if (score > bestScore + 25 + childDepth)
+                        ++childDepth;
+                    else if (score < bestScore + 5)
+                        --childDepth;
+                }
                 if (!firstPassSearched || firstPassDepth < childDepth)
+                {
                     score = search_child(childDepth, -alpha - 1, -alpha, !cutNode);
+                    if (SwLmrContHist && quietMove && firstPassSearched)
+                        update_continuation_history(td, parentPly, move, 750);
+                }
 
                 if (score > alpha && score < beta)
                     score = search_child(childDepth, -beta, -alpha, false);
@@ -2085,8 +2424,13 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
                 if (score >= beta)
                 {
                     hashFlag = BOUND_LOWER;
+                    td->cutoff_count[pos->ply] += extension < 2 || isPvNode;
                     break;
                 }
+
+                // One move has already improved the node: the others need less.
+                if (SwAlphaRaise && depth > 2 && depth < 14 && !is_mate_score(score))
+                    depth -= 2;
             }
         }
 
@@ -2109,6 +2453,9 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
         return inCheck ? -mateVal + pos->ply : 0;
     }
 
+    if (SwFailHighBlend && bestScore >= beta && !is_mate_score(bestScore) && !is_mate_score(beta))
+        bestScore = (bestScore * depth + beta) / (depth + 1);
+
     if (excludedNode)
         return bestScore;
 
@@ -2117,11 +2464,12 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
     // would reward moves that were later beaten.
     if (hashFlag == BOUND_LOWER && bestMove)
     {
-        const int bonus = history_bonus(depth);
+        const int bonusDepth = depth + (SwHighFailBonus && bestScore > beta + 50);
+        const int bonus = history_bonus(bonusDepth);
         if (is_quiet_move(bestMove))
         {
             update_quiet_history(td, parentSide, parentPly, bestMove, bonus);
-            penalize_quiet_history(td, parentSide, parentPly, failed_quiet_moves, depth);
+            penalize_quiet_history(td, parentSide, parentPly, failed_quiet_moves, bonusDepth);
 
             // Shift only a different move down, or both slots end up holding
             // the same killer and the second one is wasted.
@@ -2136,8 +2484,30 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
         {
             update_capture_history(td, pos, bestMove, bonus);
         }
-        penalize_capture_history(td, pos, failed_capture_moves, depth);
+        penalize_capture_history(td, pos, failed_capture_moves, bonusDepth);
+
+        // A quiet the opponent tried early and that is refuted here.
+        if (SwPrevMalus && previousQuiet && td->move_count_stack[parentPly - 1] <= 2)
+            update_continuation_history(td, parentPly - 1, previousMove,
+                                        -history_malus(depth) * 5 / 8);
     }
+    else if (SwFailLowBonus && hashFlag == BOUND_UPPER && previousQuiet)
+    {
+        // Nothing here answers the opponent's quiet move: it was a good one.
+        const int weight = 1 + (depth > 5) + (td->move_count_stack[parentPly - 1] > 8) +
+                           (!inCheck && bestScore <= static_eval - 50) +
+                           (!td->in_check_stack[parentPly - 1] &&
+                            td->static_eval_stack[parentPly - 1] != no_hashmap_entry &&
+                            bestScore <= -td->static_eval_stack[parentPly - 1] - 40);
+        const int bonus = history_bonus(depth) * weight / 2;
+        update_history_entry(quiet_history_entry(td, parentSide ^ 1, parentPly - 1, previousMove),
+                             bonus / 2);
+        update_pawn_history(td, parentPly - 1, previousMove, bonus);
+        update_continuation_history(td, parentPly - 1, previousMove, bonus);
+    }
+
+    if (SwFailLowNoMove && hashFlag == BOUND_UPPER)
+        bestMove = 0;
 
     // Correction history learns the gap between the adjusted static eval and
     // what the search actually found. A capture best move says more about
@@ -2148,8 +2518,10 @@ int negamax_impl(thrawn::Position* pos, ThreadData* td, int depth, int alpha,
     // On a fail-low bestScore is below alpha and is the real upper bound on this
     // node; returning alpha instead would tell the aspiration loop nothing about
     // how far the search actually failed.
+    const bool storePv = ttPv || (SwTtPvFailLow && hashFlag == BOUND_UPPER && parentPly > 0 &&
+                                  td->tt_pv_stack[parentPly - 1]);
     tt->store(pos, depth, bestScore, hashFlag, bestMove,
-              inCheck ? no_hashmap_entry : raw_static_eval, ttPv);
+              inCheck ? no_hashmap_entry : raw_static_eval, storePv);
     return bestScore;
 }
 
@@ -2178,6 +2550,12 @@ int quiescence(thrawn::Position* pos, ThreadData* td,
             return alpha;
     }
 
+    if (SwCuckoo && pos->ply && alpha < 0 && upcoming_repetition(pos))
+    {
+        alpha = draw_score(td);
+        if (alpha >= beta)
+            return alpha;
+    }
     if (pos->ply && isRepetition(pos))
         return 0;
     if (pos->fifty_move >= 100)
@@ -2271,16 +2649,54 @@ int quiescence(thrawn::Position* pos, ThreadData* td,
 
     int valid_moves = 0;
     int bestMove = 0;
+    int tried = 0;
+    const int previousMove = previous_ply_move(td, pos->ply);
+    const int previousTarget = previousMove ? get_move_target(previousMove) : null_sq;
 
     PickedMove picked;
     while (movePicker.next(picked))
     {
         const int move = picked.move;
         tt->prefetch(approximate_child_key(pos, move));
+        ++tried;
+
+        // One reply that holds is enough to leave the quiet evasions out.
+        if (SwQsEvasion && inCheck && valid_moves > 0 && bestScore > -mateScore)
+        {
+            movePicker.skip_quiets();
+            if (is_quiet_move(move))
+                continue;
+        }
+
+        if (!inCheck && (SwQsMoveCount || SwQsFutility) && !get_promoted_piece(move) &&
+            bestScore > -mateScore && get_move_target(move) != previousTarget &&
+            !move_gives_check(pos, move))
+        {
+            if (SwQsMoveCount && tried > 2)
+                continue;
+            if (SwQsFutility)
+            {
+                const int base = static_eval + SEARCH_QSEARCH_DELTA_MARGIN;
+                const int most = base + qsearch_move_gain_upper_bound(pos, move);
+                if (most <= alpha)
+                {
+                    bestScore = std::max(bestScore, most);
+                    continue;
+                }
+                const int exchange = picked.seeKnown ? picked.seeScore
+                                                     : static_exchange_eval(pos, move);
+                if (base + exchange <= alpha)
+                {
+                    bestScore = std::max(bestScore, std::min(alpha, base));
+                    continue;
+                }
+            }
+        }
 
         if (!inCheck && !get_promoted_piece(move) && !is_mate_score(bestScore))
         {
             const bool deltaPruned =
+                !(SwQsFutility && get_move_target(move) == previousTarget) &&
                 qsearch_delta_prune(pos, move, static_eval, alpha);
             const int seeScore = picked.seeKnown
                 ? picked.seeScore
@@ -2326,6 +2742,8 @@ int quiescence(thrawn::Position* pos, ThreadData* td,
 
                 if (score >= beta)
                 {
+                    if (SwQsBlend && !is_mate_score(bestScore))
+                        bestScore = (bestScore + beta) / 2;
                     tt->store(pos, 0, bestScore, BOUND_LOWER, bestMove,
                               inCheck ? no_hashmap_entry : raw_static_eval, ttPv);
                     return bestScore;
@@ -2353,14 +2771,23 @@ int isRepetition(thrawn::Position* pos)
         return 0;
 
     const int oldest_reversible = std::max(0, pos->repetition_index - pos->fifty_move);
+    int seen = 0;
     for (int i = pos->repetition_index - 1; i >= oldest_reversible; i -= 2)
     {
         if (pos->repetition_table[i] == pos->zobristKey)
-            return 1;
+        {
+            // Inside the search one repetition is a draw. A position of the
+            // game itself has to have come up twice already.
+            if (!SwRepStrict || pos->repetition_index - i + 1 < pos->ply || ++seen == 2)
+                return 1;
+        }
     }
     return 0;
 }
 
 #ifdef THRAWN_TUNE
-void tune_rebuild_tables() { lmr_table = build_lmr_table(); }
+void tune_rebuild_tables() {
+    lmr_table = build_lmr_table();
+    lmr_fine_table = build_lmr_fine_table();
+}
 #endif

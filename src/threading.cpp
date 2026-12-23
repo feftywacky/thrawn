@@ -6,12 +6,14 @@
 #include "transposition_table.h"
 #include "globals.h"
 #include "timeman.h"
+#include "switches.h"
 #include <thread>
 #include <iostream>
 #include <atomic>
 #include <algorithm>
 #include <cstdint>
 #include <cstddef>
+#include <cstring>
 #include <memory>
 #include <vector>
 
@@ -111,6 +113,7 @@ void ThreadData::clearHistory() {
     nonpawn_correction_history = {};
     minor_correction_history = {};
     continuation_correction_history = {};
+    std::memset(&pawn_history, 0, sizeof(pawn_history));
     for (auto &row : counter_moves)
         row.fill(0);
 }
@@ -125,6 +128,17 @@ void ThreadData::resetThreadData() {
     static_eval_stack.fill(no_hashmap_entry);
     in_check_stack.fill(false);
     threats.fill(ThreatInfo{0, 0, 0, 0});
+    std::memset(&low_ply_history, 0, sizeof(low_ply_history));
+    if (SwHistAge) {
+        int* entry = &quiet_history[0][0][0][0][0];
+        for (std::size_t i = 0; i < sizeof(quiet_history) / sizeof(int); ++i)
+            entry[i] = entry[i] * 3 / 4;
+    }
+    pawn_index.fill(0);
+    move_count_stack.fill(0);
+    reduction_stack.fill(0);
+    cutoff_count.fill(0);
+    tt_pv_stack.fill(false);
 
     follow_pv_flag = false;
     nmpMinPly = 0;

@@ -1,0 +1,39 @@
+#ifndef SWITCHES_H
+#define SWITCHES_H
+
+// Screening switches: each one turns a single candidate search change on in a
+// tuning build (make TUNE=1), so one binary can play any combination against
+// any other. All are off by default and compile away in a normal build.
+#define SEARCH_SWITCHES(X)                                                     \
+    /* ordering and history */                                                 \
+    X(PawnHist) X(Cont4) X(Cont6) X(CheckBonus) X(NoKillers) X(NoCounter)      \
+    X(LowPly) X(BadQuiets) X(GoodCapHist) X(ThreatHalf) X(TtCutHist)           \
+    X(PrevMalus) X(FailLowBonus) X(EvalHist) X(LmrContHist) X(HighFailBonus)   \
+    X(HistAge)                                                                 \
+    /* reductions */                                                           \
+    X(LmrFrac) X(LmrTtCapture) X(LmrCutoffs) X(LmrTtPv) X(LmrNoTtMove)         \
+    X(LmrExtend) X(Deeper) X(AlphaRaise) X(Hindsight) X(LmrMore) X(LmrVictim)  \
+    X(RootLmr)                                                                 \
+    /* pruning */                                                              \
+    X(SmallProbcut) X(ProbcutShallow) X(RfpTtMove) X(RfpTight) X(NmpMargin)    \
+    X(NmpDeeper) X(FutilityBest) X(FutTight) X(CapFutTight) X(SeeQuietTight)   \
+    X(SeeCapHist) X(IirTtDepth) X(TtCutNode) X(TtHighDepth) X(FailHighBlend)   \
+    X(ImprovingBeta) X(PruneInCheck)                                           \
+    /* extensions */                                                           \
+    X(NoCheckExt) X(SingularCheck) X(Triple) X(SingularNeg3)                   \
+    X(SingularDepthUp) X(SingularTight) X(MulticutScore)                       \
+    /* quiescence */                                                           \
+    X(QsEvasion) X(QsMoveCount) X(QsFutility) X(QsBlend)                       \
+    /* table, draws and evaluation */                                          \
+    X(EvalTt) X(Cuckoo) X(RepStrict) X(EpKey) X(MatScale) X(TtPvFailLow)       \
+    X(KeepTtMove) X(FailLowNoMove)
+
+#ifdef THRAWN_TUNE
+#define DECLARE_SWITCH(name) inline int Sw##name = 0;
+#else
+#define DECLARE_SWITCH(name) constexpr int Sw##name = 0;
+#endif
+SEARCH_SWITCHES(DECLARE_SWITCH)
+#undef DECLARE_SWITCH
+
+#endif

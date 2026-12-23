@@ -5,6 +5,7 @@
 #include "move_helpers.h"
 #include "nnue.h"
 #include "position.h"
+#include "switches.h"
 
 #ifdef DEBUG_BUILD
 #include <cstdlib>
@@ -495,8 +496,13 @@ int make_move_impl(thrawn::Position* pos, int move, int move_type, int ply, bool
 
     if (double_pawn_move)
     {
-        pos->enpassant = (moving_side == white) ? target + 8 : target - 8;
-        pos->zobristKey ^= pos->enpassant_hashkey[pos->enpassant];
+        const int skipped = (moving_side == white) ? target + 8 : target - 8;
+        if (!SwEpKey || (pos->pawn_attacks[moving_side][skipped] &
+                         pos->piece_bitboards[moving_side == white ? p : P]))
+        {
+            pos->enpassant = skipped;
+            pos->zobristKey ^= pos->enpassant_hashkey[pos->enpassant];
+        }
     }
 
     if (castling)

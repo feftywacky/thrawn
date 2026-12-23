@@ -1,5 +1,6 @@
 #include "transposition_table.h"
 #include "constants.h"
+#include "switches.h"
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -413,6 +414,8 @@ void TranspositionTable::store(const thrawn::Position* pos, int depth, int score
     if (score > mateScore)
         score += pos->ply;
 
+    if (SwKeepTtMove && bestMove == 0 && replacingSamePosition)
+        bestMove = extractTTBestMove(replace_data);
     uint64_t data = encodeTTData(bestMove, depth, score, flag, wasPv);
     data |= (static_cast<uint64_t>(current) << TTAgeShift);
 

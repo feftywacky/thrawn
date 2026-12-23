@@ -5,6 +5,7 @@
 #include "nnue.h"
 #include "zobrist_hashing.h"
 #include "position.h"
+#include "switches.h"
 #include <algorithm>
 #include <cstdlib>
 
@@ -123,6 +124,11 @@ void parse_fen(thrawn::Position* pos, const char* fen)
             pos->fifty_move = std::max(0, std::atoi(fen));
     }
     
+    if (SwEpKey && pos->enpassant != null_sq &&
+        !(pos->pawn_attacks[pos->colour_to_move ^ 1][pos->enpassant] &
+          pos->piece_bitboards[pos->colour_to_move == white ? P : p]))
+        pos->enpassant = null_sq;
+
     // setting white, black, and both occupancies
     pos->occupancies[0] = get_white_occupancy(pos);
     pos->occupancies[1] = get_black_occupancy(pos);

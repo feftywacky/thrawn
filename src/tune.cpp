@@ -9,6 +9,7 @@
 #include <iostream>
 
 #include "constants.h"
+#include "switches.h"
 
 namespace {
 
@@ -65,6 +66,9 @@ const Tunable tunables[] = {
     {"FiftyMoveDivisor", &SEARCH_FIFTY_MOVE_DAMPING_DIVISOR, nullptr, 150, 400},
     {"LmrBase100", nullptr, &SEARCH_LMR_TABLE_BASE, 40, 160},
     {"LmrDivisor100", nullptr, &SEARCH_LMR_TABLE_DIVISOR, 200, 450},
+#define SWITCH_ROW(name) {"Sw" #name, &Sw##name, nullptr, 0, 3},
+    SEARCH_SWITCHES(SWITCH_ROW)
+#undef SWITCH_ROW
 };
 
 bool same_name(const std::string& a, const char* b) {
