@@ -75,6 +75,13 @@
     /* tenth set: what a few million searched moves say about quiet moves */   \
     X(FitOrder) X(FitKillers) X(EvalOrder) X(SwingTable) X(OddsPrune)          \
     X(OddsLmr) X(LmrSwing)                                                     \
+    /* eleventh set: the same for whole nodes and for captures */              \
+    X(OddsRfp) X(OddsRazor) X(OddsCap) X(OddsQs)                               \
+    /* and more old rules taken away */                                        \
+    X(ProbcutNoCorr) X(ExcludedPrune) X(NoFutility) X(NoLmp) X(NoSeeCap)       \
+    X(NoIir) X(NoNegExt) X(NoDouble) X(NoMulticutBeta) X(NoQsSee) X(NoQsDelta) \
+    X(NoNmpVerify) X(NoNmp) X(NoRfpWorse) X(NoRfpImprove) X(NoTtPv)            \
+    X(CorrNoDraw)                                                              \
     /* moves every number a step up or down, see tune.cpp */                   \
     X(Vary)
 

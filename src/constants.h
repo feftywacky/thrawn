@@ -22,7 +22,7 @@ using namespace std;
 // margin below is compared with what it produces. A tuning build can stretch
 // it, in percent of the scale the network file carries; the tuned value goes
 // back into the network file's header.
-TUNABLE int NNUE_TUNE_SCALE_PERCENT = 100;
+TUNABLE int NNUE_TUNE_SCALE_PERCENT = 103;
 
 // ----------------------------------------
 // Some constants used in the search
@@ -53,8 +53,8 @@ constexpr int SEARCH_CHECK_EXTENSION = 1;
 
 // History bonus/malus are linear in depth and capped well below the table
 // limit, so a single deep update cannot saturate an entry.
-TUNABLE int SEARCH_HISTORY_MAX = 16384;
-TUNABLE int SEARCH_HISTORY_BONUS_DEPTH = 135;
+TUNABLE int SEARCH_HISTORY_MAX = 13500;
+TUNABLE int SEARCH_HISTORY_BONUS_DEPTH = 158;
 TUNABLE int SEARCH_HISTORY_BONUS_BIAS = 16;
 TUNABLE int SEARCH_HISTORY_BONUS_MAX = 1500;
 TUNABLE int SEARCH_HISTORY_MALUS_DEPTH = 325;
@@ -132,7 +132,7 @@ TUNABLE int SEARCH_LMR_HISTORY_CAP = 5;
 TUNABLE int SEARCH_SINGULAR_EXTENSION_MIN_DEPTH = 6;
 TUNABLE int SEARCH_SINGULAR_EXTENSION_DEPTH_MARGIN = 3;
 constexpr int SEARCH_SINGULAR_BETA_DEPTH_MARGIN = 1;
-TUNABLE int SEARCH_SINGULAR_DOUBLE_MARGIN = 14;
+TUNABLE int SEARCH_SINGULAR_DOUBLE_MARGIN = 13;
 TUNABLE int SEARCH_SINGULAR_NEGATIVE_EXTENSION = 2;
 
 TUNABLE int SEARCH_PROBCUT_MIN_DEPTH = 5;
@@ -155,7 +155,7 @@ TUNABLE int SEARCH_QSEARCH_DELTA_MARGIN = 156;
 // Move-loop futility for captures (not checks): eval plus the victim still
 // cannot reach alpha.
 TUNABLE int SEARCH_CAPTURE_FUTILITY_MAX_DEPTH = 6;
-TUNABLE int SEARCH_CAPTURE_FUTILITY_BASE = 230;
+TUNABLE int SEARCH_CAPTURE_FUTILITY_BASE = 250;
 TUNABLE int SEARCH_CAPTURE_FUTILITY_DEPTH_FACTOR = 150;
 
 // Static eval shrinks toward a draw as the 50-move counter runs:
@@ -165,7 +165,7 @@ TUNABLE int SEARCH_FIFTY_MOVE_DAMPING_DIVISOR = 220;
 // Aspiration: after a fail-high, the re-search runs up to this many plies
 // shallower than the iteration's depth.
 TUNABLE int SEARCH_ASPIRATION_MAX_FAIL_HIGH_REDUCTION = 3;
-TUNABLE int SEARCH_QSEARCH_SEE_MARGIN = -32;
+TUNABLE int SEARCH_QSEARCH_SEE_MARGIN = -26;
 
 TUNABLE int SEARCH_SEE_PRUNE_MAX_DEPTH = 10;
 TUNABLE int SEARCH_SEE_PRUNE_CAPTURE_MARGIN = 96;
@@ -196,47 +196,47 @@ TUNABLE int TUNE_NMP_DEPTH = 100;          // hundredths of a ply per three plie
 TUNABLE int TUNE_LMP = 100;                // percent of depth^2
 TUNABLE int TUNE_SINGULAR_MARGIN = 16;     // sixteenths per ply
 TUNABLE int TUNE_CONT_BONUS = 75;          // percent of the quiet bonus
-TUNABLE int TUNE_CONT_DECAY = 75;          // percent per ply further back
-TUNABLE int TUNE_FROM_TO = 200;            // percent, against the continuation tables
+TUNABLE int TUNE_CONT_DECAY = 70;          // percent per ply further back
+TUNABLE int TUNE_FROM_TO = 170;            // percent, against the continuation tables
 TUNABLE int TUNE_CORR_RATE = 100;          // percent
 TUNABLE int TUNE_VICTIM = 80;              // tenths
 TUNABLE int TUNE_CAPTURE_HISTORY = 100;    // percent
 TUNABLE int TUNE_ASPIRATION_GROWTH = 1000; // 3000ths
 TUNABLE int TUNE_TT_AGE = 8;               // plies one search is worth
 TUNABLE int TUNE_TT_KEEP = 2;              // plies deeper an entry must be to outlive a new one
-TUNABLE int TUNE_FAIL_LOW = 100;           // percent
+TUNABLE int TUNE_FAIL_LOW = 109;           // percent
 TUNABLE int TUNE_FAIL_LOW_MAIN = 50;       // percent of that for the from-to table
 TUNABLE int TUNE_LMR_CONT = 750;
 TUNABLE int TUNE_IIR_TT_GAP = 4;           // plies
 TUNABLE int TUNE_RFP_CORR = 50;            // percent of the correction
-TUNABLE int TUNE_CAPTURE_BONUS = 100;      // percent
+TUNABLE int TUNE_CAPTURE_BONUS = 90;      // percent
 TUNABLE int TUNE_CAPTURE_MALUS = 100;      // percent
 TUNABLE int TUNE_SINGULAR_DEPTH = 50;      // percent
-TUNABLE int TUNE_TT_CUT_BONUS = 100;       // percent of the quiet bonus
+TUNABLE int TUNE_TT_CUT_BONUS = 93;       // percent of the quiet bonus
 TUNABLE int TUNE_CHECK_BONUS = 8000;
 TUNABLE int TUNE_THREAT_BONUS = 5000;
 TUNABLE int TUNE_HIGH_BLEND = 100;         // hundredths of a ply that beta weighs
 TUNABLE int TUNE_RFP_BLEND = 50;           // percent of eval, the rest is beta
 TUNABLE int TUNE_STAND_PAT_BLEND = 50;     // percent of the stand pat, the rest is beta
-TUNABLE int TUNE_CONT_PRUNE = 3400;
-TUNABLE int TUNE_VICTIM_CREDIT = 70;       // tenths
+TUNABLE int TUNE_CONT_PRUNE = 3600;
+TUNABLE int TUNE_VICTIM_CREDIT = 64;       // tenths
 TUNABLE int TUNE_ALPHA_RAISE = 2;          // plies
 TUNABLE int TUNE_LMP_FALLING = 50;         // percent of the count when not improving
 TUNABLE int TUNE_RFP_TREND = 100;          // percent of a depth step
 TUNABLE int TUNE_OLDER_PLY = 100;          // percent, the table two plies back in the score
 TUNABLE int TUNE_CORR_CLAMP = 256;
-TUNABLE int TUNE_FAIL_LOW_COUNT = 8;
-TUNABLE int TUNE_FAIL_LOW_EVAL = 50;
+TUNABLE int TUNE_FAIL_LOW_COUNT = 9;
+TUNABLE int TUNE_FAIL_LOW_EVAL = 59;
 TUNABLE int TUNE_FAIL_LOW_PREVIOUS = 40;
 TUNABLE int TUNE_FAIL_LOW_DEPTH = 5;
-TUNABLE int TUNE_EVAL_HIST = 100;          // percent
+TUNABLE int TUNE_EVAL_HIST = 88;          // percent
 TUNABLE int TUNE_EVAL_HIST_OFFSET = 0;
 TUNABLE int TUNE_DEEPER_MARGIN = 25;
-TUNABLE int TUNE_SHALLOWER_MARGIN = 5;
+TUNABLE int TUNE_SHALLOWER_MARGIN = 7;
 TUNABLE int TUNE_ALPHA_RAISE_MAX = 14;
 TUNABLE int TUNE_ATTACKER = 100;           // percent
 TUNABLE int TUNE_PROBCUT_SEE = 100;        // percent
-TUNABLE int TUNE_IMPROVING_BETA = 0;
+TUNABLE int TUNE_IMPROVING_BETA = -14;
 TUNABLE int TUNE_EVAL_HIST_SLOPE = 400;    // hundredths
 TUNABLE int TUNE_IMPROVING = 0;
 TUNABLE int TUNE_WORSENING = 0;
@@ -245,12 +245,17 @@ TUNABLE int TUNE_EVAL_ORDER_DEPTH = 6;
 TUNABLE int TUNE_LMR_SWING = 120;          // hundredths of a ply per 100 centipawns
 TUNABLE int TUNE_ODDS_PRUNE = 2200;        // log-odds in thousandths
 TUNABLE int TUNE_ODDS_PRUNE_DEPTH = 800;
+TUNABLE int TUNE_ODDS_RFP = 1240;
+TUNABLE int TUNE_ODDS_RFP_STRETCH = 65;    // percent
+TUNABLE int TUNE_ODDS_RAZOR = 2000;
+TUNABLE int TUNE_ODDS_CAP = 0;
+TUNABLE int TUNE_ODDS_QS = 3000;
 TUNABLE int TUNE_ODDS_LMR = 100;           // hundredths of a ply per unit of log-odds
 TUNABLE int TUNE_ODDS_LMR_BASE = -95;      // hundredths of a ply
 TUNABLE int TUNE_RAZOR_BASE = 0;
 TUNABLE int TUNE_RFP_BASE = 0;
 TUNABLE int TUNE_NMP_EVAL = 0;
-TUNABLE int TUNE_LMR_HISTORY_OFFSET = 0;
+TUNABLE int TUNE_LMR_HISTORY_OFFSET = -800;
 
 // ----------------------------------------
 // Time management
