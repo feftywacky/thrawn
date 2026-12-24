@@ -1,7 +1,7 @@
 {
- "id": 10,
+ "id": 11,
  "mode": "switches",
- "commit": "385c7bc4d4c891a4d532bdd4d057955d7a4ec315",
+ "commit": "3fbb5545243ed10a7ffceef17836e60af4a7ea25",
  "tc": "8+0.8",
  "hash": 64,
  "on": [
@@ -20,7 +20,13 @@
   "SwLmrZero",
   "SwLmrTtPv",
   "SwSingularHist",
-  "SwMalusDecay"
+  "SwMalusDecay",
+  "SwProbcutNoCorr",
+  "SwSingularCheck",
+  "SwDeeper",
+  "SwAlphaRaise",
+  "SwQsFutility",
+  "SwNoHistPrune"
  ],
  "off": [
   "SwEvalHist",
@@ -51,6 +57,18 @@
   "SwLmrCapture",
   "SwLmrExtend",
   "SwSingularTight",
-  "SwPawnHist"
+  "SwPawnHist",
+  "SwEtc",
+  "SwCorrThreat",
+  "SwTtShallowLow",
+  "SwLmrEvalGap",
+  "SwIirNoPv",
+  "SwIirPvMore",
+  "SwHistPruneCont",
+  "SwHistPruneLmr",
+  "SwHistPruneTrend",
+  "SwNoNmp",
+  "SwNoLmp",
+  "SwNoIir"
  ]
 }
