@@ -86,6 +86,8 @@
     X(LmrZeroAll) X(QsFutTt) X(NoDeeperUp) X(NoShallower) X(LmpNow)            \
     X(MulticutBlend) X(CorrRaw) X(NmpNoTtPv) X(RazorNoTtPv) X(SingularLower)   \
     X(StoreFull) X(BonusFull)                                                  \
+    /* whole sets at once: rules, and numbers at their fitted values */        \
+    X(All) X(NumHist) X(NumMargin) X(NumDepth) X(NumRest)                      \
     /* moves every number a step up or down, see tune.cpp */                   \
     X(Vary)
 

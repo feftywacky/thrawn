@@ -182,6 +182,100 @@ const Tunable tunables[] = {
 
 constexpr std::size_t tunableCount = sizeof(tunables) / sizeof(tunables[0]);
 
+// SwAll turns all of these on, whatever their own setting.
+struct Member { const char* name; int* value; int own = 0; };
+Member members[] = {
+    {"SwLmpHistory", &SwLmpHistory},
+    {"SwLmrCutoffs", &SwLmrCutoffs},
+    {"SwLmrOppWorse", &SwLmrOppWorse},
+    {"SwBadCapFut", &SwBadCapFut},
+    {"SwTtCutHist", &SwTtCutHist},
+    {"SwLmrFirstQuiet", &SwLmrFirstQuiet},
+    {"SwNoLmrPv", &SwNoLmrPv},
+    {"SwSingularBonus", &SwSingularBonus},
+    {"SwLmrUndo", &SwLmrUndo},
+    {"SwPruneInCheck", &SwPruneInCheck},
+    {"SwBonusFirst", &SwBonusFirst},
+    {"SwQsFutTt", &SwQsFutTt},
+    {"SwCheckBonus", &SwCheckBonus},
+    {"SwLmrZeroAll", &SwLmrZeroAll},
+    {"SwHistAge", &SwHistAge},
+    {"SwQsMoveCount", &SwQsMoveCount},
+    {"SwIirAll", &SwIirAll},
+    {"SwTrendTt", &SwTrendTt},
+    {"SwSingularQuiet", &SwSingularQuiet},
+    {"SwNoCutTtPv", &SwNoCutTtPv},
+    {"SwSingularTtHist", &SwSingularTtHist},
+    {"SwHindsightUp", &SwHindsightUp},
+    {"SwOldKiller", &SwOldKiller},
+    {"SwLowPly", &SwLowPly},
+    {"SwFutKeep", &SwFutKeep},
+    {"SwLmrCorr", &SwLmrCorr},
+    {"SwNmpMalus", &SwNmpMalus},
+    {"SwHighFailBonus", &SwHighFailBonus},
+    {"SwKillerSafe", &SwKillerSafe},
+    {"SwBonusCount", &SwBonusCount},
+};
+// Each of these switches puts its numbers at the values fitted for them.
+struct Fitted { const int* on; const char* name; int value; };
+const Fitted fitted[] = {
+    {&SwNumHist, "HistoryMax", 11000},
+    {&SwNumHist, "HistoryMalusDepth", 335},
+    {&SwNumHist, "HistoryMalusMax", 2400},
+    {&SwNumHist, "HistoryBonusDepth", 157},
+    {&SwNumHist, "HistoryMalusBias", 40},
+    {&SwNumHist, "LmrHistoryOffset", -3200},
+    {&SwNumHist, "LmrQuietHistoryDivisor", 13200},
+    {&SwNumHist, "LmrHistoryCap", 6},
+    {&SwNumHist, "FromTo", 170},
+    {&SwNumHist, "CaptureBonus", 80},
+    {&SwNumHist, "CaptureHistory", 130},
+    {&SwNumHist, "ContDecay", 69},
+    {&SwNumMargin, "EvalScalePercent", 118},
+    {&SwNumMargin, "NmpMinDepth", 2},
+    {&SwNumMargin, "NmpEvalBase", -36},
+    {&SwNumMargin, "RfpDepthMul", 77},
+    {&SwNumMargin, "RfpTrend", 125},
+    {&SwNumMargin, "RfpBase", -15},
+    {&SwNumMargin, "CapFutMaxDepth", 4},
+    {&SwNumMargin, "CaptureFutilityBase", 290},
+    {&SwNumMargin, "QsDeltaMargin", 105},
+    {&SwNumMargin, "Lmp", 80},
+    {&SwNumMargin, "ImprovingBetaMargin", -26},
+    {&SwNumMargin, "RazorDepthFactor", 330},
+    {&SwNumMargin, "NmpEvalDivisor", 135},
+    {&SwNumMargin, "NmpVerifyDepth", 19},
+    {&SwNumDepth, "TtKeep", 4},
+    {&SwNumDepth, "ProbcutReduction", 5},
+    {&SwNumDepth, "ProbcutMinDepth", 6},
+    {&SwNumDepth, "SingularMinDepth", 8},
+    {&SwNumDepth, "SingularTtDepth", 4},
+    {&SwNumDepth, "SingularNegative", 3},
+    {&SwNumDepth, "SingularDoubleMargin", 9},
+    {&SwNumDepth, "SingularDepth", 45},
+    {&SwNumDepth, "IirTtGap", 5},
+    {&SwNumDepth, "LmrRootExtra", 1},
+    {&SwNumRest, "FailLow", 115},
+    {&SwNumRest, "FailLowEval", 69},
+    {&SwNumRest, "FailLowCount", 11},
+    {&SwNumRest, "FailLowPrevious", 30},
+    {&SwNumRest, "ShallowerMargin", 9},
+    {&SwNumRest, "CorrMinorWeight", 13},
+    {&SwNumRest, "CorrRate", 140},
+    {&SwNumRest, "CorrClamp", 300},
+    {&SwNumRest, "VictimCredit", 50},
+    {&SwNumRest, "ValueQueen", 845},
+    {&SwNumRest, "ValueBishop", 340},
+    {&SwNumRest, "AspGrowth", 1300},
+    {&SwNumRest, "AspirationWindow", 10},
+    {&SwNumRest, "AlphaRaiseMax", 15},
+    {&SwNumRest, "CheckSafe", -25},
+    {&SwNumRest, "TtCutBonus", 35},
+    {&SwNumRest, "ThreatEscape", 60},
+    {&SwNumRest, "SeeQuietMargin", 25},
+    {&SwNumRest, "FiftyMoveDivisor", 245},
+};
+
 // While SwVary is on, every number with a step stands above its set value if
 // its SwUp switch is on and below it if not. A side playing with a random half
 // of the switches against a side playing with the other half then compares
@@ -197,9 +291,16 @@ struct Settings {
     void apply() const {
         for (std::size_t i = 0; i < tunableCount; ++i) {
             const Tunable& t = tunables[i];
-            if (t.step)
-                t.set(std::clamp(value[i] + (SwVary ? (up[i] ? t.step : -t.step) : 0), t.min, t.max));
+            if (!t.step)
+                continue;
+            int at = value[i];
+            for (const Fitted& f : fitted)
+                if (*f.on && std::string(t.name) == f.name)
+                    at = f.value;
+            t.set(std::clamp(at + (SwVary ? (up[i] ? t.step : -t.step) : 0), t.min, t.max));
         }
+        for (const Member& m : members)
+            *m.value = m.own || SwAll;
         tune_rebuild_tables();
     }
 };
@@ -248,6 +349,9 @@ bool tune_set_option(const std::string& name, const std::string& value) {
                 set.value[i] = std::clamp(v, t.min, t.max);
             else
                 t.set(std::clamp(v, t.min, t.max));
+            for (Member& m : members)
+                if (!up && same_name(name, m.name))
+                    m.own = v != 0;
         }
         set.apply();
         return true;
