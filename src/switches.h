@@ -92,6 +92,24 @@
     X(NumScale) X(NumNull) X(NumRfp) X(NumCapt) X(NumLmp) X(NumTtKeep)         \
     X(NumProbcut) X(NumSingular) X(NumIir) X(NumFailLow) X(NumCorr)            \
     X(NumBonus) X(NumMisc) X(NumMore)                                          \
+    /* every fitted number on its own */                                       \
+    X(AtHistoryMalusDepth) X(AtHistoryMalusMax) X(AtHistoryBonusDepth)         \
+    X(AtHistoryMalusBias) X(AtLmrHistoryOffset) X(AtLmrQuietHistoryDivisor)    \
+    X(AtLmrHistoryCap) X(AtFromTo) X(AtCaptureBonus) X(AtCaptureHistory)       \
+    X(AtNmpMinDepth) X(AtNmpEvalBase) X(AtNmpEvalDivisor)                      \
+    X(AtNmpVerifyDepth) X(AtRfpDepthMul) X(AtRfpTrend) X(AtRfpBase)            \
+    X(AtRazorDepthFactor) X(AtImprovingBetaMargin) X(AtCapFutMaxDepth)         \
+    X(AtCaptureFutilityBase) X(AtQsDeltaMargin) X(AtProbcutReduction)          \
+    X(AtProbcutMinDepth) X(AtSingularMinDepth) X(AtSingularTtDepth)            \
+    X(AtSingularNegative) X(AtSingularDoubleMargin) X(AtSingularDepth)         \
+    X(AtIirTtGap) X(AtLmrRootExtra) X(AtFailLow) X(AtFailLowEval)              \
+    X(AtFailLowCount) X(AtFailLowPrevious) X(AtCorrMinorWeight)                \
+    X(AtCorrRate) X(AtCorrClamp) X(AtTtCutBonus) X(AtCheckSafe)                \
+    X(AtThreatEscape) X(AtShallowerMargin) X(AtAlphaRaiseMax) X(AtAspGrowth)   \
+    X(AtAspirationWindow) X(AtSeeQuietMargin) X(AtFiftyMoveDivisor)            \
+    X(AtValueQueen) X(AtValueBishop) X(AtHighEvalMargin) X(AtSeeRecord)        \
+    X(AtLmrMinDepth) X(AtLmrDivisor100) X(AtTtMoveMalusSize) X(FartherScale)   \
+    X(FartherSingular) X(FartherTtKeep)                                        \
     /* moves every number a step up or down, see tune.cpp */                   \
     X(Vary)
 
