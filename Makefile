@@ -295,7 +295,7 @@ release:
 	@echo "==> Distributable binaries in $(BUILD_DIR):"
 	@ls -la "$(BUILD_DIR)"
 
-# Profile-guided build, about 2% faster than a plain `make`. An instrumented engine
+# Profile-guided build, about 5% faster than a plain `make`. An instrumented engine
 # searches the benchmark positions, then the compiler inlines and lays out the
 # code by what that run executed. Native builds with GCC or Clang only, since it
 # runs what it builds; takes the same ARCH and CXX as a plain build. Nothing

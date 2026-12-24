@@ -76,6 +76,9 @@ const Tunable tunables[] = {
     {"LmrShallowerMargin", &SEARCH_LMR_SHALLOWER_MARGIN, nullptr, 0, 60},
     {"EvalHistoryFactor", &SEARCH_EVAL_HISTORY_FACTOR, nullptr, 0, 40},
     {"EvalHistoryMax", &SEARCH_EVAL_HISTORY_MAX, nullptr, 0, 4000},
+    {"LateMovePruningDepth", &SEARCH_LATE_MOVE_PRUNING_DEPTH, nullptr, 40, 160},
+    {"BadCaptureFutilityBase", &SEARCH_BAD_CAPTURE_FUTILITY_BASE, nullptr, 40, 300},
+    {"BadCaptureFutilityDepthFactor", &SEARCH_BAD_CAPTURE_FUTILITY_DEPTH_FACTOR, nullptr, 30, 220},
 };
 
 bool same_name(const std::string& a, const char* b) {

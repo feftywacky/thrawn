@@ -100,7 +100,7 @@ constexpr int SEARCH_ALPHA_RAISE_REDUCTION = 2;
 constexpr int SEARCH_ALPHA_RAISE_MAX_DEPTH = 13;
 
 // A quiet move also moves its from-to history by what it did to the static
-// eval: FACTOR per centipawn, at most MAX either way.
+// eval: FACTOR per point of the score, at most MAX either way.
 TUNABLE int SEARCH_EVAL_HISTORY_FACTOR = 4;
 TUNABLE int SEARCH_EVAL_HISTORY_MAX = 400;
 
@@ -186,7 +186,7 @@ constexpr int SEARCH_SINGULAR_NEGATIVE_EXTENSION = 3;
 constexpr int SEARCH_TT_SURPRISE_MIN_DEPTH = 3;
 constexpr int SEARCH_TT_SURPRISE_MARGIN = 25;
 
-constexpr int SEARCH_PROBCUT_MIN_DEPTH = 5;
+constexpr int SEARCH_PROBCUT_MIN_DEPTH = 7;
 constexpr int SEARCH_PROBCUT_REDUCTION = 5;
 TUNABLE int SEARCH_PROBCUT_MARGIN = 190;
 TUNABLE int SEARCH_PROBCUT_IMPROVING_MARGIN = 40;
