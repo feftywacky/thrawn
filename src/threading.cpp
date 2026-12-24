@@ -141,8 +141,8 @@ void ThreadData::resetThreadData() {
     std::memset(&low_ply_history, 0, sizeof(low_ply_history));
     if (SwHistAge) {
         int16_t* entry = &quiet_history[0][0][0][0][0];
-        for (std::size_t i = 0; i < sizeof(quiet_history) / sizeof(int); ++i)
-            entry[i] = entry[i] * 3 / 4;
+        for (std::size_t i = 0; i < sizeof(quiet_history) / sizeof(int16_t); ++i)
+            entry[i] = static_cast<int16_t>(entry[i] * TUNE_HISTORY_AGE / 100);
     }
     pawn_index.fill(0);
     move_count_stack.fill(0);
