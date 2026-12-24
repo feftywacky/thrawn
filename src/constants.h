@@ -31,7 +31,9 @@ constexpr int SEARCH_EVAL_MAX = 30000;  // fits a table entry, well inside the m
 constexpr int SEARCH_INFINITY = 50000;
 #define mateVal 49000
 #define mateScore 48000
-#define MAX_DEPTH 64
+// Deepest iteration, and the length of every per-ply stack. Simple endings
+// complete 64 plies within a second. A table entry holds depths up to 255.
+#define MAX_DEPTH 128
 
 constexpr int KILLER_MOVES   = 2;
 constexpr int HISTORY_SIZE   = 12;
