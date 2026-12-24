@@ -82,6 +82,10 @@
     X(NoIir) X(NoNegExt) X(NoDouble) X(NoMulticutBeta) X(NoQsSee) X(NoQsDelta) \
     X(NoNmpVerify) X(NoNmp) X(NoRfpWorse) X(NoRfpImprove) X(NoTtPv)            \
     X(CorrNoDraw)                                                              \
+    /* twelfth set: simpler or fuller forms of the rules that won */           \
+    X(LmrZeroAll) X(QsFutTt) X(NoDeeperUp) X(NoShallower) X(LmpNow)            \
+    X(MulticutBlend) X(CorrRaw) X(NmpNoTtPv) X(RazorNoTtPv) X(SingularLower)   \
+    X(StoreFull) X(BonusFull)                                                  \
     /* moves every number a step up or down, see tune.cpp */                   \
     X(Vary)
 
