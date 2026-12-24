@@ -1,7 +1,7 @@
 {
- "id": 11,
+ "id": 12,
  "mode": "switches",
- "commit": "3fbb5545243ed10a7ffceef17836e60af4a7ea25",
+ "commit": "5c278f3bfde3c5bf7319c30f5ec027577806210d",
  "tc": "8+0.8",
  "hash": 64,
  "on": [
@@ -26,7 +26,9 @@
   "SwDeeper",
   "SwAlphaRaise",
   "SwQsFutility",
-  "SwNoHistPrune"
+  "SwNoHistPrune",
+  "SwQsDeltaTt",
+  "SwFailHighBlend"
  ],
  "off": [
   "SwEvalHist",
@@ -69,6 +71,37 @@
   "SwHistPruneTrend",
   "SwNoNmp",
   "SwNoLmp",
-  "SwNoIir"
+  "SwNoIir",
+  "SwRfpTight",
+  "SwOddsLmr",
+  "SwLmrAllNode",
+  "SwCheckSeeTight",
+  "SwTtCutBlend",
+  "SwEvalOrder",
+  "SwSwingTable",
+  "SwOddsRfp",
+  "SwNoNegExt",
+  "SwNoDouble",
+  "SwNoSeeCap",
+  "SwNoRfpWorse",
+  "SwLmrParentCount",
+  "SwLmrLowMalus",
+  "SwOddsRazor",
+  "SwOddsCap",
+  "SwOddsQs",
+  "SwOddsPrune",
+  "SwNoQsDelta",
+  "SwNoFutility",
+  "SwLmrNoTtMove",
+  "SwNoQsSee",
+  "SwNoNmpVerify",
+  "SwNoRazor",
+  "SwNoCapFut",
+  "SwNoSeeQuiet",
+  "SwNoLmrImprove",
+  "SwNoLmrCheck",
+  "SwNoTtPv",
+  "SwNoRfpImprove",
+  "SwLmrSwing"
  ]
 }
