@@ -2,7 +2,6 @@
 #include "bitboard.h"
 #include "bitboard_helpers.h"
 #include "nnue.h"
-#include "switches.h"
 
 // [game phase][piece]
 const int material_score[2][12] = 
@@ -544,16 +543,5 @@ int evaluate(thrawn::Position* pos)
     if (!nnue_loaded())
         return evaluate_HCE(pos);
 
-    const int value = nnue_evaluate(pos);
-    if (SwMatScale)
-    {
-        // More material on the board, more of the advantage can still be won.
-        const auto count = [pos](int whitePiece) {
-            return count_bits(pos->piece_bitboards[whitePiece] | pos->piece_bitboards[whitePiece + 6]);
-        };
-        const int material = 200 * count(P) + 320 * count(N) + 330 * count(B) +
-                             500 * count(R) + 900 * count(Q);
-        return value * (32000 + material) / 38500;
-    }
-    return value;
+    return nnue_evaluate(pos);
 }

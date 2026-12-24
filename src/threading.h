@@ -29,9 +29,6 @@ extern std::uint64_t search_hard_nodes;
 // Suppresses every "info"/"bestmove" line and the stdin poll during search.
 extern bool search_silent;
 
-constexpr int PAWN_HISTORY_SIZE = 1024;
-constexpr int LOW_PLY_HISTORY_SIZE = 4;
-
 // Squares the side not to move attacks, split by attacker class so move
 // ordering can tell a piece attacked by something cheaper than itself.
 struct ThreatInfo {
@@ -72,7 +69,7 @@ public:
                 std::array<std::array<int16_t, BOARD_SIZE>, HISTORY_SIZE>,
                 BOARD_SIZE>,
             HISTORY_SIZE>,
-        SEARCH_CONTINUATION_HISTORY_PLIES * SEARCH_CONTINUATION_HISTORY_KINDS> continuation_history;
+        SEARCH_CONTINUATION_HISTORY_PLIES> continuation_history;
     std::array<std::array<std::array<int16_t, HISTORY_SIZE>, BOARD_SIZE>, HISTORY_SIZE> capture_history;
     std::array<std::array<int16_t, SEARCH_CORRECTION_HISTORY_SIZE>, 2> correction_history;
     // [side to move][colour whose non-pawn pieces form the key][index]
@@ -86,51 +83,22 @@ public:
             std::array<std::array<int16_t, BOARD_SIZE>, HISTORY_SIZE>,
             BOARD_SIZE>,
         HISTORY_SIZE> continuation_correction_history;
-    // The same with the piece 4 plies back.
-    std::array<
-        std::array<
-            std::array<std::array<int16_t, BOARD_SIZE>, HISTORY_SIZE>,
-            BOARD_SIZE>,
+    // [piece of the move four plies back][its target][piece of the last move][its target]
+    std::array<std::array<std::array<std::array<int16_t, BOARD_SIZE>, HISTORY_SIZE>, BOARD_SIZE>,
         HISTORY_SIZE> continuation4_correction_history;
-    // Keyed on what is attacked, and on the pieces that are left.
-    std::array<std::array<int16_t, SEARCH_CORRECTION_HISTORY_SIZE>, 2> threat_correction_history;
-    std::array<std::array<int16_t, SEARCH_CORRECTION_HISTORY_SIZE>, 2> material_correction_history;
+    // How often the table move turned out to be the one that fails high.
+    int16_t table_move_history;
     std::array<std::array<int, BOARD_SIZE>, HISTORY_SIZE> counter_moves;
-    // [pawn structure][piece][to]
-    std::array<std::array<std::array<int16_t, BOARD_SIZE>, HISTORY_SIZE>, PAWN_HISTORY_SIZE>
-        pawn_history;
-    // [ply][from][to], for the few plies next to the root; one search only.
-    std::array<std::array<std::array<int16_t, BOARD_SIZE>, BOARD_SIZE>, LOW_PLY_HISTORY_SIZE>
-        low_ply_history;
     std::array<int, MAX_DEPTH> ply_moves;
+    // Fail-highs so far among the nodes at each ply that share a parent.
+    std::array<int, MAX_DEPTH + 4> cutoff_count;
+    // How many moves the node at this ply had tried, the current one included.
+    std::array<int, MAX_DEPTH> move_count_stack;
+    // How much depth the late move being searched from this ply has lost.
+    std::array<int, MAX_DEPTH> reduction_stack;
     std::array<int, MAX_DEPTH> static_eval_stack;
     std::array<bool, MAX_DEPTH> in_check_stack;
     std::array<ThreatInfo, MAX_DEPTH> threats;
-    std::array<int, MAX_DEPTH> pawn_index;
-    std::array<int, MAX_DEPTH> move_count_stack;
-    // History of the quiet move played at each ply, 0 for any other.
-    std::array<int, MAX_DEPTH> history_stack;
-    // How well table moves have done lately.
-    int16_t table_move_history;
-    // By from- and to-square: what a quiet move did to the evaluation on
-    // average, in 32nds of a centipawn from the side that played it.
-    std::array<std::array<std::array<int16_t, BOARD_SIZE>, BOARD_SIZE>, 2> swing_history;
-    std::array<int, MAX_DEPTH> reduction_stack;
-    std::array<int, MAX_DEPTH + 4> cutoff_count;
-    std::array<bool, MAX_DEPTH> tt_pv_stack;
-    // The move that refuted a singular search at this ply.
-    std::array<int, MAX_DEPTH> singular_reply;
-    std::array<std::array<int16_t, BOARD_SIZE>, HISTORY_SIZE> piece_to_history;
-    // The last move that cut a node off at this ply.
-    std::array<int, MAX_DEPTH> cutoff_move;
-    // What the null move showed the opponent takes at this ply, or null_sq.
-    std::array<int, MAX_DEPTH> null_threat;
-    // Set for a quiescence search entered from the main search.
-    bool quiescence_entry;
-    // How many plies of quiescence lie above the current node.
-    int qs_depth;
-    // Width of the root window in progress.
-    int root_delta;
 
     // Flags used for move ordering and search heuristics.
     bool follow_pv_flag;
@@ -150,9 +118,6 @@ public:
     int final_depth;
     int final_score;
     int final_bound;
-    // [side to move] what the search adds to its evals because of how the
-    // previous iteration stands.
-    std::array<int, 2> optimism{0, 0};
     std::vector<RootMove> root_moves;
     std::vector<RootMove> iteration_root_moves;
 

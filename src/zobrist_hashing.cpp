@@ -4,10 +4,10 @@
 
 namespace {
 
-// SplitMix64. The keys must be linearly independent over XOR, or distinct
-// positions share a key far more often than 64 bits suggest: a xorshift
-// generator with 32 bits of state, being linear itself, only ever yields keys
-// from a 32-dimensional space, however many bits of its output are joined.
+// SplitMix64, which is not linear over XOR. A xorshift generator is: with 32
+// bits of state every key it yields lies in the same 32-dimensional space,
+// however many outputs are joined into one key, and distinct positions share a
+// key as often as if keys had 32 bits.
 uint64_t next_hashkey(uint64_t& state)
 {
     state += 0x9E3779B97F4A7C15ULL;

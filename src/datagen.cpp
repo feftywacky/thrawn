@@ -303,7 +303,7 @@ SearchOutcome run_search(const thrawn::Position* game, thrawn::Position* scratch
 
     const ThreadData& td = threadDatas[0];
     SearchOutcome outcome;
-    outcome.score = td.final_score;
+    outcome.score = score_to_centipawns(td.final_score);
     outcome.move = td.pv_length[0] > 0 ? td.pv_table[0][0] : 0;
     return outcome;
 }

@@ -26,6 +26,11 @@ int isRepetition(thrawn::Position* pos);
 
 bool side_to_move_in_check(const thrawn::Position* pos);
 
+// Search scores are stretched (SEARCH_EVAL_SCALE_PERCENT): from centipawns to
+// a score and back. Mate scores are the same in both.
+int centipawns_to_score(int centipawns);
+int score_to_centipawns(int score);
+
 // Static exchange evaluation of `move` for the side making it, in piece values.
 int see_value(thrawn::Position* pos, int move);
 

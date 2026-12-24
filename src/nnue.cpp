@@ -1,4 +1,5 @@
 #include "nnue.h"
+#include "move_helpers.h"
 
 #include "bitboard.h"
 
@@ -1363,8 +1364,7 @@ int32_t forward_tail(const Network& net, int bucket, const uint8_t* x, Trace* tr
 }
 
 inline int to_centipawns(const Network& net, int32_t out) {
-    const int64_t cp = static_cast<int64_t>(out) * net.eval_scale * NNUE_TUNE_SCALE_PERCENT /
-                       (kOutOne * 100);
+    const int64_t cp = static_cast<int64_t>(out) * net.eval_scale / kOutOne;
     return static_cast<int>(std::clamp<int64_t>(cp, -kMaxEval, kMaxEval));
 }
 
@@ -1451,11 +1451,28 @@ inline bool has_both_kings(const thrawn::Position* pos) {
     return pos->piece_bitboards[K] != 0 && pos->piece_bitboards[k] != 0;
 }
 
+// Starts loading the weight rows of the last move's from and to squares while
+// the features are still being worked out. A king move is left out: it may
+// change the bucket, and with it every row.
+void prefetch_move_rows(const thrawn::Position* pos, const Network& net) {
+    const int move = pos->ply > 0 ? pos->undo_stack[pos->ply].move : 0;
+    if (move == 0 || get_move_piece(move) % 6 == K)
+        return;
+    const int piece = get_move_piece(move);
+    for (int perspective = white; perspective <= black; ++perspective) {
+        const View view = make_view(perspective, lsb(pos->piece_bitboards[perspective == white ? K : k]));
+        const int16_t* rows = net.kps + static_cast<std::size_t>(view.bucket * kKpsPlane + kPlane.kps[perspective][piece]) * kAcc;
+        prefetch_bytes(rows + (get_move_source(move) ^ view.orient) * kAcc, kAcc * sizeof(int16_t));
+        prefetch_bytes(rows + (get_move_target(move) ^ view.orient) * kAcc, kAcc * sizeof(int16_t));
+    }
+}
+
 // Brings the features and both accumulators of the current ply up to date.
 void materialize(thrawn::Position* pos, const Network& net) {
     const int ply = pos->ply;
     NnueState& state = pos->nnue_stack[static_cast<std::size_t>(ply)];
     if (!state.features_ready) {
+        prefetch_move_rows(pos, net);
         state.features = compute_features(pos);
         state.features_ready = true;
     }

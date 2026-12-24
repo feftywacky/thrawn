@@ -6,14 +6,12 @@
 #include "transposition_table.h"
 #include "globals.h"
 #include "timeman.h"
-#include "switches.h"
 #include <thread>
 #include <iostream>
 #include <atomic>
 #include <algorithm>
 #include <cstdint>
 #include <cstddef>
-#include <cstring>
 #include <memory>
 #include <vector>
 
@@ -108,22 +106,13 @@ ThreadData::ThreadData() {
 void ThreadData::clearHistory() {
     quiet_history = {};
     continuation_history = {};
-    if (SwContInit) {
-        int16_t* entry = &continuation_history[0][0][0][0][0];
-        std::fill(entry, entry + sizeof(continuation_history) / sizeof(int16_t), static_cast<int16_t>(-500));
-    }
     capture_history = {};
-    piece_to_history = {};
-    table_move_history = 0;
-    swing_history = {};
     correction_history = {};
     nonpawn_correction_history = {};
     minor_correction_history = {};
     continuation_correction_history = {};
     continuation4_correction_history = {};
-    threat_correction_history = {};
-    material_correction_history = {};
-    std::memset(&pawn_history, 0, sizeof(pawn_history));
+    table_move_history = 0;
     for (auto &row : counter_moves)
         row.fill(0);
 }
@@ -135,27 +124,17 @@ void ThreadData::resetThreadData() {
     for (auto &row : killer_moves)
         row.fill(0);
     ply_moves.fill(0);
+    move_count_stack.fill(0);
+    cutoff_count.fill(0);
+    reduction_stack.fill(0);
     static_eval_stack.fill(no_hashmap_entry);
     in_check_stack.fill(false);
     threats.fill(ThreatInfo{0, 0, 0, 0});
-    std::memset(&low_ply_history, 0, sizeof(low_ply_history));
-    if (SwHistAge) {
-        int16_t* entry = &quiet_history[0][0][0][0][0];
-        for (std::size_t i = 0; i < sizeof(quiet_history) / sizeof(int16_t); ++i)
-            entry[i] = static_cast<int16_t>(entry[i] * TUNE_HISTORY_AGE / 100);
-    }
-    pawn_index.fill(0);
-    move_count_stack.fill(0);
-    history_stack.fill(0);
-    reduction_stack.fill(0);
-    cutoff_count.fill(0);
-    tt_pv_stack.fill(false);
-    singular_reply.fill(0);
-    root_delta = 1;
-    quiescence_entry = false;
-    qs_depth = 0;
-    cutoff_move.fill(0);
-    null_threat.fill(null_sq);
+
+    // What earlier searches learned about quiet moves counts for less.
+    for (int16_t* entry = &quiet_history[0][0][0][0][0];
+         entry != &quiet_history[0][0][0][0][0] + sizeof(quiet_history) / sizeof(int16_t); ++entry)
+        *entry = *entry * 3 / 4;
 
     follow_pv_flag = false;
     nmpMinPly = 0;
@@ -246,7 +225,7 @@ static void print_result_info(const SearchResult& result) {
     if (result.score >= mateScore || result.score <= -mateScore) {
         std::cout << "mate " << uci_mate_score(result.score);
     } else {
-        std::cout << "cp " << result.score;
+        std::cout << "cp " << score_to_centipawns(result.score);
     }
 
     if (result.pv_length > 0) {
@@ -288,7 +267,7 @@ static void print_iteration_info(ThreadData* td, int depth, int score, int bound
     if (score >= mateScore || score <= -mateScore)
         std::cout << " score mate " << uci_mate_score(score);
     else
-        std::cout << " score cp " << score;
+        std::cout << " score cp " << score_to_centipawns(score);
 
     if (bound == BOUND_LOWER)
         std::cout << " lowerbound";
@@ -327,8 +306,6 @@ void smp_worker_thread_func(thrawn::Position* pos, int threadID, int maxDepth)
     int best_move_stability = 0;
     int mate_stability = 0;
     int previous_best_move = 0;
-    int average_score = 0;
-    td->optimism = {0, 0};
 
     // Perform iterative deepening from depth 1 to maxDepth
     for (int curr_depth = 1; curr_depth <= maxDepth; curr_depth++)
@@ -338,22 +315,15 @@ void smp_worker_thread_func(thrawn::Position* pos, int threadID, int maxDepth)
         
         td->follow_pv_flag = true;
         td->root_depth = curr_depth;
-        if (SwOptimism && curr_depth > 4) {
-            const int lean = 60 * td->final_score / (std::abs(td->final_score) + 120);
-            td->optimism[pos->colour_to_move] = lean;
-            td->optimism[pos->colour_to_move ^ 1] = -lean;
-        }
 
         // For configured aspiration depths, derive the window from the previous score.
         const int threadCycle = std::max(1, SEARCH_ASPIRATION_THREAD_CYCLE);
         int delta = SEARCH_ASPIRATION_WINDOW_SIZE +
-                    (threadID % threadCycle) * SEARCH_ASPIRATION_THREAD_DELTA +
-                    (SwAspScore ? std::min(std::abs(td->final_score) / 25, 24) : 0);
+                    (threadID % threadCycle) * SEARCH_ASPIRATION_THREAD_DELTA;
         if (curr_depth >= SEARCH_ASPIRATION_WINDOW_DEPTH)
         {
-            const int centre = SwAspAvg ? average_score : td->final_score;
-            alpha = std::max(-mateVal, centre - delta);
-            beta  = std::min(mateVal, centre + delta);
+            alpha = std::max(-mateVal, td->final_score - delta);
+            beta  = std::min(mateVal, td->final_score + delta);
         }
         else
         {
@@ -396,7 +366,7 @@ void smp_worker_thread_func(thrawn::Position* pos, int threadID, int maxDepth)
             // If the search fails low, shift the window around the returned score.
             if (score <= alpha) {
                 searchDepth = curr_depth;
-                beta = SwAspMid ? (alpha + beta) / 2 : alpha;
+                beta = alpha;
                 alpha = std::max(-mateVal, score - delta);
                 // Restore the previous PV since the current iteration did not complete properly
                 td->pv_table[0] = backup_pv;
@@ -422,14 +392,14 @@ void smp_worker_thread_func(thrawn::Position* pos, int threadID, int maxDepth)
             // zero-width window can only fail low again - the loop would spin
             // until `delta` overflowed. Unreachable while the window still has
             // room, so the normal re-search shape above is untouched.
-            if (alpha >= beta || score <= -mateVal)
+            if (alpha >= beta)
             {
                 alpha = -SEARCH_INFINITY;
                 beta  = SEARCH_INFINITY;
             }
 
             // Widen for the next pass. Capped so the growth cannot overflow.
-            delta = std::min(SEARCH_INFINITY, delta + delta * TUNE_ASPIRATION_GROWTH / 3000);
+            delta = std::min(SEARCH_INFINITY, delta + delta / 3);
         }
 
         if (!completed_iteration)
@@ -437,8 +407,6 @@ void smp_worker_thread_func(thrawn::Position* pos, int threadID, int maxDepth)
 
         td->final_depth = curr_depth;
         td->final_score = score;
-        average_score = curr_depth == 1 || std::abs(score) >= mateScore || std::abs(average_score) >= mateScore
-                            ? score : (score + average_score) / 2;
         td->root_moves = td->iteration_root_moves;
         td->final_bound = BOUND_NONE;
 
