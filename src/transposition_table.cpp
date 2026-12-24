@@ -380,7 +380,7 @@ void TranspositionTable::store(const thrawn::Position* pos, int depth, int score
 
         if (samePosition)
         {
-            if (flag != BOUND_EXACT && depth < extractTTDepth(old_data) - 2)
+            if (flag != BOUND_EXACT && depth < extractTTDepth(old_data) - 4)
             {
                 if (staticEval != no_hashmap_entry)
                     update_static_eval_key(candidate, pos->zobristKey, staticEval);
@@ -406,6 +406,11 @@ void TranspositionTable::store(const thrawn::Position* pos, int depth, int score
 
     if (!replacingSamePosition && replace_data != 0 && flag != BOUND_EXACT && worst_value > depth + 2)
         return;
+
+    // A result without a move (a stand-pat in quiescence) keeps the move that
+    // an earlier search of the position found.
+    if (bestMove == 0 && replacingSamePosition)
+        bestMove = extractTTBestMove(replace_data);
 
     // Adjust mate scores consistently:
     if (score < -mateScore)

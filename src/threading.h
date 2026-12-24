@@ -58,7 +58,7 @@ public:
     // different proposition when it steps out of, or into, an attack.
     std::array<
         std::array<
-            std::array<std::array<std::array<int, BOARD_SIZE>, BOARD_SIZE>, 2>,
+            std::array<std::array<std::array<int16_t, BOARD_SIZE>, BOARD_SIZE>, 2>,
             2>,
         2> quiet_history;
     // [plies back - 1][previous piece][previous to][piece][to]. int16_t so the
@@ -70,21 +70,32 @@ public:
                 BOARD_SIZE>,
             HISTORY_SIZE>,
         SEARCH_CONTINUATION_HISTORY_PLIES> continuation_history;
-    std::array<std::array<std::array<int, HISTORY_SIZE>, BOARD_SIZE>, HISTORY_SIZE> capture_history;
-    std::array<std::array<int, SEARCH_CORRECTION_HISTORY_SIZE>, 2> correction_history;
+    std::array<std::array<std::array<int16_t, HISTORY_SIZE>, BOARD_SIZE>, HISTORY_SIZE> capture_history;
+    std::array<std::array<int16_t, SEARCH_CORRECTION_HISTORY_SIZE>, 2> correction_history;
     // [side to move][colour whose non-pawn pieces form the key][index]
-    std::array<std::array<std::array<int, SEARCH_CORRECTION_HISTORY_SIZE>, 2>, 2>
+    std::array<std::array<std::array<int16_t, SEARCH_CORRECTION_HISTORY_SIZE>, 2>, 2>
         nonpawn_correction_history;
     // [side to move][index], keyed on knights, bishops and kings.
-    std::array<std::array<int, SEARCH_CORRECTION_HISTORY_SIZE>, 2> minor_correction_history;
+    std::array<std::array<int16_t, SEARCH_CORRECTION_HISTORY_SIZE>, 2> minor_correction_history;
     // [piece 2 plies back][its target][piece 1 ply back][its target]
     std::array<
         std::array<
             std::array<std::array<int16_t, BOARD_SIZE>, HISTORY_SIZE>,
             BOARD_SIZE>,
         HISTORY_SIZE> continuation_correction_history;
+    // [piece of the move four plies back][its target][piece of the last move][its target]
+    std::array<std::array<std::array<std::array<int16_t, BOARD_SIZE>, HISTORY_SIZE>, BOARD_SIZE>,
+        HISTORY_SIZE> continuation4_correction_history;
+    // How often the table move turned out to be the one that fails high.
+    int16_t table_move_history;
     std::array<std::array<int, BOARD_SIZE>, HISTORY_SIZE> counter_moves;
     std::array<int, MAX_DEPTH> ply_moves;
+    // Fail-highs so far among the nodes at each ply that share a parent.
+    std::array<int, MAX_DEPTH + 4> cutoff_count;
+    // How many moves the node at this ply had tried, the current one included.
+    std::array<int, MAX_DEPTH> move_count_stack;
+    // How much depth the late move being searched from this ply has lost.
+    std::array<int, MAX_DEPTH> reduction_stack;
     std::array<int, MAX_DEPTH> static_eval_stack;
     std::array<bool, MAX_DEPTH> in_check_stack;
     std::array<ThreatInfo, MAX_DEPTH> threats;

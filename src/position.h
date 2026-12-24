@@ -18,9 +18,11 @@ constexpr int NNUE_HALF_SIZE = NNUE_ACC_SIZE / 2;    // pairwise output per pers
 constexpr int NNUE_TENSION_PLANES = 3;               // lesser, hanging, pinned
 constexpr int NNUE_KING_KEYS = 16;                   // king bucket x horizontal mirror
 constexpr int NNUE_PK_CACHE_SIZE = 4096;             // pawn encoder cache entries
+constexpr int NNUE_EVAL_CACHE_SIZE = 32768;          // evals kept per search thread
 constexpr int NNUE_SIMD_ALIGNMENT = 64;
 
 static_assert((NNUE_PK_CACHE_SIZE & (NNUE_PK_CACHE_SIZE - 1)) == 0, "cache size must be a power of two");
+static_assert((NNUE_EVAL_CACHE_SIZE & (NNUE_EVAL_CACHE_SIZE - 1)) == 0, "cache size must be a power of two");
 
 // Everything an accumulator encodes, independent of perspective: where the
 // pieces are and which of them carry each tension flag. Accumulators are
@@ -87,6 +89,16 @@ struct NnuePkCache {
     uint64_t misses;
 };
 
+// Evals of recently evaluated positions. The search asks for the same position
+// again whenever the transposition table did not keep it, and the answer
+// depends on nothing but the position, so a hit saves the whole evaluation.
+// Upper 48 bits: position key (mixed with the network's generation), lower 16: eval.
+struct NnueEvalCache {
+    std::array<uint64_t, NNUE_EVAL_CACHE_SIZE> entries;
+
+    uint64_t& entry(uint64_t positionKey) { return entries[positionKey & (NNUE_EVAL_CACHE_SIZE - 1)]; }
+};
+
 class NnueStack {
 public:
     NnueStack();
@@ -108,11 +120,43 @@ public:
     // for it.
     NnuePkCache& pk_cache();
     const NnuePkCache* pk_cache_if_allocated() const { return pawn_king.get(); }
+    NnueEvalCache& eval_cache();
 
 private:
     std::unique_ptr<std::array<NnueState, MAX_DEPTH + 1>> states;
     std::unique_ptr<NnueRefreshCache> cache;
     std::unique_ptr<NnuePkCache> pawn_king;
+    std::unique_ptr<NnueEvalCache> evals;
+};
+
+// Zobrist keys of slices of the position, kept up to date by make_move. They
+// index the tables that carry what was learned in one position over to every
+// other one sharing the slice.
+struct StructureKeys {
+    enum Slice { Pawns, Minors, WhitePieces, BlackPieces, SliceCount };  // Minors: knights, bishops and kings
+
+    std::array<uint64_t, SliceCount> keys{};
+
+    uint64_t operator[](int slice) const { return keys[static_cast<std::size_t>(slice)]; }
+    bool operator==(const StructureKeys& other) const { return keys == other.keys; }
+
+    // Adds or removes the key of one piece on one square, or both at once for
+    // a piece that moves.
+    void toggle(int piece, uint64_t key) {
+        const std::array<uint64_t, SliceCount>& member = kMember[static_cast<std::size_t>(piece)];
+        for (std::size_t slice = 0; slice < SliceCount; ++slice)
+            keys[slice] ^= key & member[slice];
+    }
+
+private:
+    // [piece][slice]: all ones where the piece belongs to the slice.
+    static constexpr uint64_t kYes = ~0ULL;
+    static constexpr std::array<std::array<uint64_t, SliceCount>, 12> kMember = {{
+        {kYes, 0, 0, 0},  // P
+        {0, kYes, kYes, 0}, {0, kYes, kYes, 0}, {0, 0, kYes, 0}, {0, 0, kYes, 0}, {0, kYes, kYes, 0},  // N B R Q K
+        {kYes, 0, 0, 0},  // p
+        {0, kYes, 0, kYes}, {0, kYes, 0, kYes}, {0, 0, 0, kYes}, {0, 0, 0, kYes}, {0, kYes, 0, kYes},  // n b r q k
+    }};
 };
 
 // Holds the irreversible state and capture delta needed to unmake one move.
@@ -124,6 +168,7 @@ struct UndoData {
     int enpassant = null_sq;
     int fifty_move = 0;
     uint64_t zobristKey = 0ULL;
+    StructureKeys structure;
 };
 
 class Position {
@@ -136,6 +181,7 @@ public:
     int enpassant;
     int castle_rights;
     uint64_t zobristKey;
+    StructureKeys structure;
     int fifty_move;
 
     // Piece-on-square lookup (mailbox) kept in sync with piece_bitboards.

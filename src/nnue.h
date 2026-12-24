@@ -19,6 +19,9 @@ bool nnue_loaded();
 // move. Accumulators are brought up to date here, not in make_move.
 int nnue_evaluate(thrawn::Position* pos);
 
+// Starts loading the cached eval of a position that is about to be searched.
+void nnue_prefetch_eval(thrawn::Position* pos);
+
 // make_move hooks. A real move only marks the child ply as not computed: the
 // accumulator is rebuilt on demand by diffing the child against the nearest
 // computed ancestor, so a node that is never evaluated costs nothing.
@@ -30,6 +33,12 @@ inline void nnue_on_move(thrawn::Position* pos, int child_ply) {
 void nnue_on_null_move(thrawn::Position* pos, int child_ply);
 // The board at ply 0 was replaced (new FEN, game move, new network).
 void nnue_refresh_root(thrawn::Position* pos);
+
+// Brings the accumulators of this position up to date without evaluating it.
+// A child's update starts from its nearest computed ancestor, so a node that
+// took its eval from a table does this before it searches several moves:
+// otherwise each of them pays for the way from further back again.
+void nnue_prepare_children(thrawn::Position* pos);
 
 // --- Diagnostics -----------------------------------------------------------
 

@@ -32,7 +32,7 @@ struct Tunable {
 };
 
 const Tunable tunables[] = {
-    {"EvalScalePercent", &NNUE_TUNE_SCALE_PERCENT, nullptr, 50, 200},
+    {"EvalScalePercent", &SEARCH_EVAL_SCALE_PERCENT, nullptr, 50, 200},
     {"AspirationWindow", &SEARCH_ASPIRATION_WINDOW_SIZE, nullptr, 4, 40},
     {"RfpDepthMul", &SEARCH_REVERSE_FUTILITY_DEPTH_MUL, nullptr, 40, 160},
     {"RfpMin", &SEARCH_REVERSE_FUTILITY_MIN, nullptr, 0, 80},
@@ -55,7 +55,6 @@ const Tunable tunables[] = {
     {"HistoryMalusDepth", &SEARCH_HISTORY_MALUS_DEPTH, nullptr, 100, 520},
     {"HistoryMalusBias", &SEARCH_HISTORY_MALUS_BIAS, nullptr, -200, 150},
     {"HistoryMalusMax", &SEARCH_HISTORY_MALUS_MAX, nullptr, 800, 3800},
-    {"HistoryPruningMargin", &SEARCH_HISTORY_PRUNING_DEPTH_MARGIN, nullptr, 2500, 12000},
     {"LmrQuietHistoryDivisor", &SEARCH_LMR_QUIET_HISTORY_DIVISOR, nullptr, 5000, 22000},
     {"LmrCaptureHistoryDivisor", &SEARCH_LMR_CAPTURE_HISTORY_DIVISOR, nullptr, 2000, 8200},
     {"CorrPawnWeight", &SEARCH_CORRECTION_HISTORY_WEIGHT, nullptr, 8, 60},
@@ -65,6 +64,21 @@ const Tunable tunables[] = {
     {"FiftyMoveDivisor", &SEARCH_FIFTY_MOVE_DAMPING_DIVISOR, nullptr, 150, 400},
     {"LmrBase100", nullptr, &SEARCH_LMR_TABLE_BASE, 40, 160},
     {"LmrDivisor100", nullptr, &SEARCH_LMR_TABLE_DIVISOR, 200, 450},
+    {"RfpThreatMargin", &SEARCH_REVERSE_FUTILITY_THREAT_MARGIN, nullptr, 0, 250},
+    {"RfpCorrection", &SEARCH_REVERSE_FUTILITY_CORRECTION, nullptr, 0, 200},
+    {"IirTtDepthGap", &SEARCH_IIR_TT_DEPTH_GAP, nullptr, 1, 12},
+    {"FailLowBonus", &SEARCH_FAIL_LOW_BONUS, nullptr, 0, 200},
+    {"FailLowFromToBonus", &SEARCH_FAIL_LOW_FROM_TO_BONUS, nullptr, 0, 200},
+    {"TtCutoffBonus", &SEARCH_TT_CUTOFF_BONUS, nullptr, 0, 400},
+    {"CheckBonus", &SEARCH_CHECK_BONUS, nullptr, 0, 40000},
+    {"LmrResearchBonus", &SEARCH_LMR_RESEARCH_BONUS, nullptr, 0, 3000},
+    {"LmrDeeperMargin", &SEARCH_LMR_DEEPER_MARGIN, nullptr, 0, 150},
+    {"LmrShallowerMargin", &SEARCH_LMR_SHALLOWER_MARGIN, nullptr, 0, 60},
+    {"EvalHistoryFactor", &SEARCH_EVAL_HISTORY_FACTOR, nullptr, 0, 40},
+    {"EvalHistoryMax", &SEARCH_EVAL_HISTORY_MAX, nullptr, 0, 4000},
+    {"LateMovePruningDepth", &SEARCH_LATE_MOVE_PRUNING_DEPTH, nullptr, 40, 160},
+    {"BadCaptureFutilityBase", &SEARCH_BAD_CAPTURE_FUTILITY_BASE, nullptr, 40, 300},
+    {"BadCaptureFutilityDepthFactor", &SEARCH_BAD_CAPTURE_FUTILITY_DEPTH_FACTOR, nullptr, 30, 220},
 };
 
 bool same_name(const std::string& a, const char* b) {

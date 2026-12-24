@@ -50,6 +50,7 @@ The selected CPU target must also match the machine that will run the binary:
 git clone https://github.com/feftywacky/Thrawn.git
 cd Thrawn
 make                    # native build for the current machine
+make pgo                # the same, tuned with a profile of its own bench: about 5% faster
 build/thrawn-v3.3-*     # run the produced binary
 ```
 

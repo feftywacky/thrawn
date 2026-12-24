@@ -103,6 +103,12 @@ inline int piece_side(int piece)
     return piece <= K ? white : black;
 }
 
+inline void toggle_piece_key(thrawn::Position* pos, int piece, uint64_t key)
+{
+    pos->zobristKey ^= key;
+    pos->structure.toggle(piece, key);
+}
+
 inline thrawn::UndoData* save_undo(thrawn::Position* pos, int move, int ply)
 {
     if (ply < 0 || ply > MAX_DEPTH)
@@ -116,6 +122,7 @@ inline thrawn::UndoData* save_undo(thrawn::Position* pos, int move, int ply)
     undo.enpassant = pos->enpassant;
     undo.fifty_move = pos->fifty_move;
     undo.zobristKey = pos->zobristKey;
+    undo.structure = pos->structure;
     return &undo;
 }
 
@@ -433,8 +440,7 @@ int make_move_impl(thrawn::Position* pos, int move, int move_type, int ply, bool
     pop_bit(pos->piece_bitboards[piece], source);
     set_bit(pos->piece_bitboards[piece], target);
     pos->occupancies[moving_side] ^= source_bb | target_bb;
-    pos->zobristKey ^= pos->piece_hashkey[piece][source];
-    pos->zobristKey ^= pos->piece_hashkey[piece][target];
+    toggle_piece_key(pos, piece, pos->piece_hashkey[piece][source] ^ pos->piece_hashkey[piece][target]);
     pos->mailbox[source] = -1;
 
     pos->fifty_move++;
@@ -456,7 +462,7 @@ int make_move_impl(thrawn::Position* pos, int move, int move_type, int ply, bool
 
             pop_bit(pos->piece_bitboards[captured], target);
             pos->occupancies[enemy_side] &= ~target_bb;
-            pos->zobristKey ^= pos->piece_hashkey[captured][target];
+            toggle_piece_key(pos, captured, pos->piece_hashkey[captured][target]);
         }
     }
 
@@ -464,8 +470,8 @@ int make_move_impl(thrawn::Position* pos, int move, int move_type, int ply, bool
     {
         pop_bit(pos->piece_bitboards[piece], target);
         set_bit(pos->piece_bitboards[promoted_piece], target);
-        pos->zobristKey ^= pos->piece_hashkey[piece][target];
-        pos->zobristKey ^= pos->piece_hashkey[promoted_piece][target];
+        toggle_piece_key(pos, piece, pos->piece_hashkey[piece][target]);
+        toggle_piece_key(pos, promoted_piece, pos->piece_hashkey[promoted_piece][target]);
     }
 
     // Final occupant of the target square (overwrites any captured piece there).
@@ -485,7 +491,7 @@ int make_move_impl(thrawn::Position* pos, int move, int move_type, int ply, bool
 
         pop_bit(pos->piece_bitboards[captured_piece], captured_square);
         pos->occupancies[enemy_side] &= ~captured_bb;
-        pos->zobristKey ^= pos->piece_hashkey[captured_piece][captured_square];
+        toggle_piece_key(pos, captured_piece, pos->piece_hashkey[captured_piece][captured_square]);
         pos->mailbox[captured_square] = -1;
     }
 
@@ -506,8 +512,7 @@ int make_move_impl(thrawn::Position* pos, int move, int move_type, int ply, bool
             pop_bit(pos->piece_bitboards[R], h1);
             set_bit(pos->piece_bitboards[R], f1);
             pos->occupancies[white] ^= square_bb(h1) | square_bb(f1);
-            pos->zobristKey ^= pos->piece_hashkey[R][h1];
-            pos->zobristKey ^= pos->piece_hashkey[R][f1];
+            toggle_piece_key(pos, R, pos->piece_hashkey[R][h1] ^ pos->piece_hashkey[R][f1]);
             pos->mailbox[h1] = -1;
             pos->mailbox[f1] = R;
         }
@@ -516,8 +521,7 @@ int make_move_impl(thrawn::Position* pos, int move, int move_type, int ply, bool
             pop_bit(pos->piece_bitboards[R], a1);
             set_bit(pos->piece_bitboards[R], d1);
             pos->occupancies[white] ^= square_bb(a1) | square_bb(d1);
-            pos->zobristKey ^= pos->piece_hashkey[R][a1];
-            pos->zobristKey ^= pos->piece_hashkey[R][d1];
+            toggle_piece_key(pos, R, pos->piece_hashkey[R][a1] ^ pos->piece_hashkey[R][d1]);
             pos->mailbox[a1] = -1;
             pos->mailbox[d1] = R;
         }
@@ -526,8 +530,7 @@ int make_move_impl(thrawn::Position* pos, int move, int move_type, int ply, bool
             pop_bit(pos->piece_bitboards[r], h8);
             set_bit(pos->piece_bitboards[r], f8);
             pos->occupancies[black] ^= square_bb(h8) | square_bb(f8);
-            pos->zobristKey ^= pos->piece_hashkey[r][h8];
-            pos->zobristKey ^= pos->piece_hashkey[r][f8];
+            toggle_piece_key(pos, r, pos->piece_hashkey[r][h8] ^ pos->piece_hashkey[r][f8]);
             pos->mailbox[h8] = -1;
             pos->mailbox[f8] = r;
         }
@@ -536,8 +539,7 @@ int make_move_impl(thrawn::Position* pos, int move, int move_type, int ply, bool
             pop_bit(pos->piece_bitboards[r], a8);
             set_bit(pos->piece_bitboards[r], d8);
             pos->occupancies[black] ^= square_bb(a8) | square_bb(d8);
-            pos->zobristKey ^= pos->piece_hashkey[r][a8];
-            pos->zobristKey ^= pos->piece_hashkey[r][d8];
+            toggle_piece_key(pos, r, pos->piece_hashkey[r][a8] ^ pos->piece_hashkey[r][d8]);
             pos->mailbox[a8] = -1;
             pos->mailbox[d8] = r;
         }
@@ -581,6 +583,14 @@ int make_move_impl(thrawn::Position* pos, int move, int move_type, int ply, bool
             return 0;
         }
     }
+
+#ifdef DEBUG_BUILD
+    if (!(pos->structure == gen_structure_keys(pos)))
+    {
+        std::cerr << "make_move: structure keys do not match the board after " << move << std::endl;
+        std::abort();
+    }
+#endif
 
     // The accumulator for this ply is rebuilt lazily, from the board, the
     // first time the position is evaluated.
@@ -697,6 +707,7 @@ void unmake_move(thrawn::Position* pos, int ply)
     pos->enpassant = undo.enpassant;
     pos->fifty_move = undo.fifty_move;
     pos->zobristKey = undo.zobristKey;
+    pos->structure = undo.structure;
 }
 
 void make_null_move(thrawn::Position* pos, int ply)

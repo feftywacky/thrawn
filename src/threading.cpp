@@ -111,6 +111,8 @@ void ThreadData::clearHistory() {
     nonpawn_correction_history = {};
     minor_correction_history = {};
     continuation_correction_history = {};
+    continuation4_correction_history = {};
+    table_move_history = 0;
     for (auto &row : counter_moves)
         row.fill(0);
 }
@@ -122,9 +124,17 @@ void ThreadData::resetThreadData() {
     for (auto &row : killer_moves)
         row.fill(0);
     ply_moves.fill(0);
+    move_count_stack.fill(0);
+    cutoff_count.fill(0);
+    reduction_stack.fill(0);
     static_eval_stack.fill(no_hashmap_entry);
     in_check_stack.fill(false);
     threats.fill(ThreatInfo{0, 0, 0, 0});
+
+    // What earlier searches learned about quiet moves counts for less.
+    for (int16_t* entry = &quiet_history[0][0][0][0][0];
+         entry != &quiet_history[0][0][0][0][0] + sizeof(quiet_history) / sizeof(int16_t); ++entry)
+        *entry = *entry * 3 / 4;
 
     follow_pv_flag = false;
     nmpMinPly = 0;
@@ -215,7 +225,7 @@ static void print_result_info(const SearchResult& result) {
     if (result.score >= mateScore || result.score <= -mateScore) {
         std::cout << "mate " << uci_mate_score(result.score);
     } else {
-        std::cout << "cp " << result.score;
+        std::cout << "cp " << score_to_centipawns(result.score);
     }
 
     if (result.pv_length > 0) {
@@ -257,7 +267,7 @@ static void print_iteration_info(ThreadData* td, int depth, int score, int bound
     if (score >= mateScore || score <= -mateScore)
         std::cout << " score mate " << uci_mate_score(score);
     else
-        std::cout << " score cp " << score;
+        std::cout << " score cp " << score_to_centipawns(score);
 
     if (bound == BOUND_LOWER)
         std::cout << " lowerbound";
