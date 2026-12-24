@@ -182,51 +182,51 @@ const Tunable tunables[] = {
 
 constexpr std::size_t tunableCount = sizeof(tunables) / sizeof(tunables[0]);
 
-// SwAll and SwMore each turn a set of rules on, whatever their own settings.
-struct Member { const char* name; int* value; const int* bulk; int own = 0; };
+// SwAll, SwMore and the SwSet... each turn a set of rules on, whatever their own settings.
+struct Member { const char* name; int* value; const int* bulk; const int* set; int own = 0; };
 Member members[] = {
-    {"SwLmpHistory", &SwLmpHistory, &SwAll},
-    {"SwLmrCutoffs", &SwLmrCutoffs, &SwAll},
-    {"SwLmrOppWorse", &SwLmrOppWorse, &SwAll},
-    {"SwBadCapFut", &SwBadCapFut, &SwAll},
-    {"SwTtCutHist", &SwTtCutHist, &SwAll},
-    {"SwLmrFirstQuiet", &SwLmrFirstQuiet, &SwAll},
-    {"SwNoLmrPv", &SwNoLmrPv, &SwAll},
-    {"SwSingularBonus", &SwSingularBonus, &SwAll},
-    {"SwLmrUndo", &SwLmrUndo, &SwAll},
-    {"SwPruneInCheck", &SwPruneInCheck, &SwAll},
-    {"SwBonusFirst", &SwBonusFirst, &SwAll},
-    {"SwQsFutTt", &SwQsFutTt, &SwAll},
-    {"SwCheckBonus", &SwCheckBonus, &SwAll},
-    {"SwLmrZeroAll", &SwLmrZeroAll, &SwAll},
-    {"SwHistAge", &SwHistAge, &SwAll},
-    {"SwQsMoveCount", &SwQsMoveCount, &SwAll},
-    {"SwIirAll", &SwIirAll, &SwAll},
-    {"SwTrendTt", &SwTrendTt, &SwAll},
-    {"SwSingularQuiet", &SwSingularQuiet, &SwAll},
-    {"SwNoCutTtPv", &SwNoCutTtPv, &SwAll},
-    {"SwSingularTtHist", &SwSingularTtHist, &SwAll},
-    {"SwHindsightUp", &SwHindsightUp, &SwAll},
-    {"SwOldKiller", &SwOldKiller, &SwAll},
-    {"SwLowPly", &SwLowPly, &SwAll},
-    {"SwFutKeep", &SwFutKeep, &SwAll},
-    {"SwLmrCorr", &SwLmrCorr, &SwAll},
-    {"SwNmpMalus", &SwNmpMalus, &SwAll},
-    {"SwHighFailBonus", &SwHighFailBonus, &SwAll},
-    {"SwKillerSafe", &SwKillerSafe, &SwAll},
-    {"SwBonusCount", &SwBonusCount, &SwAll},
-    {"SwLmrCutMore", &SwLmrCutMore, &SwMore},
-    {"SwQsDeep", &SwQsDeep, &SwMore},
-    {"SwFiftyKey", &SwFiftyKey, &SwMore},
-    {"SwIirUpper", &SwIirUpper, &SwMore},
-    {"SwIirDeep", &SwIirDeep, &SwMore},
-    {"SwQsCheckSee", &SwQsCheckSee, &SwMore},
-    {"SwRazorVerify", &SwRazorVerify, &SwMore},
-    {"SwQsChecks", &SwQsChecks, &SwMore},
-    {"SwRfpCalm", &SwRfpCalm, &SwMore},
-    {"SwTriple", &SwTriple, &SwMore},
-    {"SwAspAvg", &SwAspAvg, &SwMore},
-    {"SwSingularCutOne", &SwSingularCutOne, &SwMore},
+    {"SwLmpHistory", &SwLmpHistory, &SwAll, &SwSetPrune},
+    {"SwLmrCutoffs", &SwLmrCutoffs, &SwAll, &SwSetLmr},
+    {"SwLmrOppWorse", &SwLmrOppWorse, &SwAll, &SwSetLmr},
+    {"SwBadCapFut", &SwBadCapFut, &SwAll, &SwSetPrune},
+    {"SwTtCutHist", &SwTtCutHist, &SwAll, &SwSetCredit},
+    {"SwLmrFirstQuiet", &SwLmrFirstQuiet, &SwAll, &SwSetLmr},
+    {"SwNoLmrPv", &SwNoLmrPv, &SwAll, &SwSetLmr},
+    {"SwSingularBonus", &SwSingularBonus, &SwAll, &SwSetCredit},
+    {"SwLmrUndo", &SwLmrUndo, &SwAll, &SwSetLmr},
+    {"SwPruneInCheck", &SwPruneInCheck, &SwAll, &SwSetPrune},
+    {"SwBonusFirst", &SwBonusFirst, &SwAll, &SwSetCredit},
+    {"SwQsFutTt", &SwQsFutTt, &SwAll, &SwSetQs},
+    {"SwCheckBonus", &SwCheckBonus, &SwAll, &SwSetOrder},
+    {"SwLmrZeroAll", &SwLmrZeroAll, &SwAll, &SwSetLmr},
+    {"SwHistAge", &SwHistAge, &SwAll, &SwSetCredit},
+    {"SwQsMoveCount", &SwQsMoveCount, &SwAll, &SwSetQs},
+    {"SwIirAll", &SwIirAll, &SwAll, &SwSetDepth},
+    {"SwTrendTt", &SwTrendTt, &SwAll, &SwSetDepth},
+    {"SwSingularQuiet", &SwSingularQuiet, &SwAll, &SwSetDepth},
+    {"SwNoCutTtPv", &SwNoCutTtPv, &SwAll, &SwSetLmr},
+    {"SwSingularTtHist", &SwSingularTtHist, &SwAll, &SwSetDepth},
+    {"SwHindsightUp", &SwHindsightUp, &SwAll, &SwSetDepth},
+    {"SwOldKiller", &SwOldKiller, &SwAll, &SwSetOrder},
+    {"SwLowPly", &SwLowPly, &SwAll, &SwSetOrder},
+    {"SwFutKeep", &SwFutKeep, &SwAll, &SwSetPrune},
+    {"SwLmrCorr", &SwLmrCorr, &SwAll, &SwSetLmr},
+    {"SwNmpMalus", &SwNmpMalus, &SwAll, &SwSetCredit},
+    {"SwHighFailBonus", &SwHighFailBonus, &SwAll, &SwSetCredit},
+    {"SwKillerSafe", &SwKillerSafe, &SwAll, &SwSetPrune},
+    {"SwBonusCount", &SwBonusCount, &SwAll, &SwSetCredit},
+    {"SwLmrCutMore", &SwLmrCutMore, &SwMore, &SwMore},
+    {"SwQsDeep", &SwQsDeep, &SwMore, &SwMore},
+    {"SwFiftyKey", &SwFiftyKey, &SwMore, &SwMore},
+    {"SwIirUpper", &SwIirUpper, &SwMore, &SwMore},
+    {"SwIirDeep", &SwIirDeep, &SwMore, &SwMore},
+    {"SwQsCheckSee", &SwQsCheckSee, &SwMore, &SwMore},
+    {"SwRazorVerify", &SwRazorVerify, &SwMore, &SwMore},
+    {"SwQsChecks", &SwQsChecks, &SwMore, &SwMore},
+    {"SwRfpCalm", &SwRfpCalm, &SwMore, &SwMore},
+    {"SwTriple", &SwTriple, &SwMore, &SwMore},
+    {"SwAspAvg", &SwAspAvg, &SwMore, &SwMore},
+    {"SwSingularCutOne", &SwSingularCutOne, &SwMore, &SwMore},
 };
 // Each of these switches puts its numbers at the values fitted for them.
 struct Fitted { const int* on; const char* name; int value; };
@@ -284,6 +284,11 @@ const Fitted fitted[] = {
     {&SwNumMisc, "FiftyMoveDivisor", 245},
     {&SwNumMisc, "ValueQueen", 845},
     {&SwNumMisc, "ValueBishop", 340},
+    {&SwNumMore, "HighEvalMargin", 250},
+    {&SwNumMore, "SeeRecord", 55},
+    {&SwNumMore, "LmrMinDepth", 3},
+    {&SwNumMore, "LmrDivisor100", 288},
+    {&SwNumMore, "TtMoveMalusSize", 68},
 };
 
 // While SwVary is on, every number with a step stands above its set value if
@@ -310,7 +315,7 @@ struct Settings {
             t.set(std::clamp(at + (SwVary ? (up[i] ? t.step : -t.step) : 0), t.min, t.max));
         }
         for (const Member& m : members)
-            *m.value = m.own || *m.bulk;
+            *m.value = m.own || *m.bulk || *m.set;
         tune_rebuild_tables();
     }
 };
