@@ -87,7 +87,10 @@
     X(MulticutBlend) X(CorrRaw) X(NmpNoTtPv) X(RazorNoTtPv) X(SingularLower)   \
     X(StoreFull) X(BonusFull)                                                  \
     /* whole sets at once: rules, and numbers at their fitted values */        \
-    X(All) X(NumHist) X(NumMargin) X(NumDepth) X(NumRest)                      \
+    X(All) X(More) X(NumHistMax) X(NumHistSize) X(NumHistLmr) X(NumHistOrder)  \
+    X(NumScale) X(NumNull) X(NumRfp) X(NumCapt) X(NumLmp) X(NumTtKeep)         \
+    X(NumProbcut) X(NumSingular) X(NumIir) X(NumFailLow) X(NumCorr)            \
+    X(NumBonus) X(NumMisc)                                                     \
     /* moves every number a step up or down, see tune.cpp */                   \
     X(Vary)
 
