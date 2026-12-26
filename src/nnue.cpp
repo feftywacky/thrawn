@@ -2058,7 +2058,7 @@ std::string nnue_trace_line(thrawn::Position* pos) {
 
     Trace trace;
     evaluate_position(pos, *net, &trace);
-    const std::string doubt = net->has_doubt ? " | unsure " + std::to_string(trace.doubt) : "";
+    const std::string doubt = net->has_doubt ? " | doubt " + std::to_string(trace.doubt) : "";
     const auto nonzero = std::count_if(trace.x.begin(), trace.x.end(), [](uint8_t v) { return v != 0; });
     return "eval " + std::to_string(trace.cp) + " | out " + std::to_string(trace.out) + doubt +
            " | bucket " + std::to_string(trace.bucket) + " | nnz " + std::to_string(nonzero) +
