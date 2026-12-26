@@ -16,6 +16,10 @@
 #include <string>
 #include <vector>
 
+#if defined(__linux__)
+#include <sys/mman.h>
+#endif
+
 #if defined(USE_AVX2) || defined(USE_AVX512)
 #include <immintrin.h>
 #define CHIMAERA_SIMD 1
@@ -145,13 +149,53 @@ constexpr std::size_t kHeaderSize = 64;
 constexpr std::size_t kNameSize = 12;
 constexpr const char* kEmbeddedEvalFile = "<embedded>";
 
+// Memory for a network. Rows are read from all over it, so it sits on huge
+// pages where the system offers them: with small ones, most rows cost a page
+// walk on top of the cache misses.
+constexpr std::size_t kHugePage = std::size_t{2} << 20;
+
 struct AlignedDelete {
-    void operator()(unsigned char* p) const { ::operator delete[](p, std::align_val_t{kAlign}); }
+    void operator()(unsigned char* p) const { ::operator delete[](p, std::align_val_t{kHugePage}); }
 };
 using AlignedBytes = std::unique_ptr<unsigned char[], AlignedDelete>;
 
 AlignedBytes allocate_aligned(std::size_t size) {
-    return AlignedBytes(static_cast<unsigned char*>(::operator new[](size, std::align_val_t{kAlign})));
+    size = (size + kHugePage - 1) / kHugePage * kHugePage;
+    AlignedBytes bytes(static_cast<unsigned char*>(::operator new[](size, std::align_val_t{kHugePage})));
+#if defined(__linux__)
+    madvise(bytes.get(), size, MADV_HUGEPAGE);
+#endif
+    return bytes;
+}
+
+// Order of the accumulator's elements in memory.
+//
+// Interleaving two int8 rows and summing neighbours widens and adds them in one
+// go. On x86 the interleaving works within 128-bit lanes, which leaves the sums
+// in a scrambled order; the accumulator, its bias and the encoder's output keep
+// that order, and the narrowing at the end of `pairwise` undoes it.
+constexpr int kOrderBlock =
+#if defined(USE_AVX512)
+    64;
+#elif defined(USE_AVX2)
+    32;
+#else
+    1;
+#endif
+
+// Where element `i` of a row ends up in the accumulator.
+constexpr int stored_at(int i) {
+    if (kOrderBlock == 1)
+        return i;
+    const int within = i % kOrderBlock;  // lane * 16 + upper half * 8 + place
+    return i - within + (within & 8) / 8 * (kOrderBlock / 2) + (within >> 4) * 8 + (within & 7);
+}
+
+// Moves `count` values from the order of a row to that of the accumulator.
+void store_ordered(const int16_t* values, int16_t* out, int count) {
+    constexpr int kStep = kOrderBlock == 1 ? 1 : 8;  // neighbours that stay together
+    for (int i = 0; i < count; i += kStep)
+        std::memcpy(out + stored_at(i), values + i, kStep * sizeof(int16_t));
 }
 
 // L1 activations to one output, per output bucket.
@@ -167,7 +211,6 @@ struct Network {
     // The large tables are used in place, in file order. Every one starts on a
     // 64-byte boundary of the file, and the file is held 64-byte aligned.
     const int8_t* kps = nullptr;        // [kKpsInputs][kAcc]
-    const int16_t* acc_bias = nullptr;  // [kAcc]
     const int8_t* threats = nullptr;    // [kThreatInputs][threat_width]
     const int16_t* pk1w = nullptr;      // [kPkInputs][kPkHidden]
     const int16_t* pk1b = nullptr;      // [kPkHidden]
@@ -181,6 +224,8 @@ struct Network {
     // the layer has buckets:
     //   pk2w[chunk][output * 4 + t]         weight of hidden unit 4 * chunk + t
     //   l1w[bucket][chunk][output * 4 + t]  weight of input 4 * chunk + t
+    //   acc_bias                            in the accumulator's order
+    alignas(kAlign) int16_t acc_bias[kAcc];
     alignas(kAlign) int8_t pk2w[kPkChunks][kHalf * 4];
     alignas(kAlign) int8_t l1w[kOutputBuckets][kL1Chunks][kL1 * 4];
     alignas(kAlign) int32_t l1b[kOutputBuckets][kL1];
@@ -196,7 +241,7 @@ struct Network {
     // another network is never reused. Never 0.
     uint32_t generation = 0;
     std::string name;
-    AlignedBytes storage;  // empty when the tables alias the embedded network
+    AlignedBytes storage;
 };
 
 std::unique_ptr<const Network> g_network;
@@ -280,7 +325,7 @@ bool parse_network(const unsigned char* data, std::size_t size, Network& net, st
     auto take_i32 = [&](std::size_t n) { return reinterpret_cast<const int32_t*>(take(n * sizeof(int32_t))); };
 
     net.kps = take_i8(static_cast<std::size_t>(kKpsInputs) * kAcc);
-    net.acc_bias = take_i16(kAcc);
+    const int16_t* acc_bias = take_i16(kAcc);
     net.threats = take_i8(static_cast<std::size_t>(kThreatInputs) * threat_width);
     net.pk1w = take_i16(kPkInputs * kPkHidden);
     net.pk1b = take_i16(kPkHidden);
@@ -319,6 +364,7 @@ bool parse_network(const unsigned char* data, std::size_t size, Network& net, st
         return false;
     }
 
+    store_ordered(acc_bias, net.acc_bias, kAcc);
     for (int j = 0; j < kPkHidden; ++j)
         for (int o = 0; o < kHalf; ++o)
             net.pk2w[j / 4][o * 4 + j % 4] = pk2w[j * kHalf + o];
@@ -431,14 +477,9 @@ std::unique_ptr<Network> load_network_from_file(const std::string& path, std::st
 std::unique_ptr<Network> load_embedded_network(std::string& error) {
     const std::size_t size = static_cast<std::size_t>(g_embedded_nnue_end - g_embedded_nnue_data);
     auto net = std::make_unique<Network>();
-    const unsigned char* data = g_embedded_nnue_data;
-    // nnue_embedded_data.S aligns the blob, so it is normally used in place;
-    // the copy only covers a toolchain that ignored the alignment request.
-    if (reinterpret_cast<std::uintptr_t>(data) % kAlign != 0) {
-        net->storage = allocate_aligned(size);
-        std::memcpy(net->storage.get(), data, size);
-        data = net->storage.get();
-    }
+    net->storage = allocate_aligned(size);
+    std::memcpy(net->storage.get(), g_embedded_nnue_data, size);
+    const unsigned char* data = net->storage.get();
     if (!parse_network(data, size, *net, error))
         return nullptr;
     return net;
@@ -478,12 +519,14 @@ std::vector<std::string> candidate_paths(const std::string& path) {
 // Features
 // ---------------------------------------------------------------------------
 
-// Asks for every cache line of [address, address + bytes).
+// Asks for every cache line of [address, address + bytes): into the first
+// cache with Locality 3, only as far as the second with 2.
+template <int Locality = 3>
 inline void prefetch_bytes(const void* address, std::size_t bytes) {
 #if defined(__GNUC__) || defined(__clang__)
     const char* p = static_cast<const char*>(address);
     for (std::size_t offset = 0; offset < bytes; offset += 64)
-        __builtin_prefetch(p + offset, 0, 3);
+        __builtin_prefetch(p + offset, 0, Locality);
 #else
     (void)address;
     (void)bytes;
@@ -778,22 +821,22 @@ constexpr int kVecLanes = 32;
 constexpr int kTileRegs = 16;
 inline Vec vec_load(const int16_t* p) { return _mm512_loadu_si512(p); }
 inline void vec_store(int16_t* p, Vec v) { _mm512_storeu_si512(p, v); }
-inline Vec vec_widen(const int8_t* p) {
-    return _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(p)));
-}
-inline Vec vec_add_row(Vec a, const int8_t* p) { return _mm512_add_epi16(a, vec_widen(p)); }
-inline Vec vec_sub_row(Vec a, const int8_t* p) { return _mm512_sub_epi16(a, vec_widen(p)); }
+inline Vec vec_add(Vec a, Vec b) { return _mm512_add_epi16(a, b); }
+inline Vec vec_sub(Vec a, Vec b) { return _mm512_sub_epi16(a, b); }
+inline Vec vec_interleave_lo(Vec a, Vec b) { return _mm512_unpacklo_epi8(a, b); }
+inline Vec vec_interleave_hi(Vec a, Vec b) { return _mm512_unpackhi_epi8(a, b); }
+inline Vec vec_sum_pairs(Vec v) { return _mm512_maddubs_epi16(_mm512_set1_epi8(1), v); }
 #elif defined(USE_AVX2)
 using Vec = __m256i;
 constexpr int kVecLanes = 16;
 constexpr int kTileRegs = 8;
 inline Vec vec_load(const int16_t* p) { return _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p)); }
 inline void vec_store(int16_t* p, Vec v) { _mm256_storeu_si256(reinterpret_cast<__m256i*>(p), v); }
-inline Vec vec_widen(const int8_t* p) {
-    return _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p)));
-}
-inline Vec vec_add_row(Vec a, const int8_t* p) { return _mm256_add_epi16(a, vec_widen(p)); }
-inline Vec vec_sub_row(Vec a, const int8_t* p) { return _mm256_sub_epi16(a, vec_widen(p)); }
+inline Vec vec_add(Vec a, Vec b) { return _mm256_add_epi16(a, b); }
+inline Vec vec_sub(Vec a, Vec b) { return _mm256_sub_epi16(a, b); }
+inline Vec vec_interleave_lo(Vec a, Vec b) { return _mm256_unpacklo_epi8(a, b); }
+inline Vec vec_interleave_hi(Vec a, Vec b) { return _mm256_unpackhi_epi8(a, b); }
+inline Vec vec_sum_pairs(Vec v) { return _mm256_maddubs_epi16(_mm256_set1_epi8(1), v); }
 #elif defined(USE_NEON)
 using Vec = int16x8_t;
 constexpr int kVecLanes = 8;
@@ -804,7 +847,11 @@ inline Vec vec_add_row(Vec a, const int8_t* p) { return vaddw_s8(a, vld1_s8(p));
 inline Vec vec_sub_row(Vec a, const int8_t* p) { return vsubw_s8(a, vld1_s8(p)); }
 #endif
 
-void apply_changes(const int16_t* src, int16_t* dst, const Changes& changes, int threat_width) {
+#if defined(USE_AVX2) || defined(USE_AVX512)
+alignas(kAlign) constexpr int8_t kZeroRow[kAcc] = {};
+#endif
+
+void apply_changes(const int16_t* src, int16_t* dst, Changes& changes, int threat_width) {
 #if defined(CHIMAERA_SIMD)
     // One tile of the accumulator lives in registers while every row is
     // applied to it, so each accumulator element is loaded and stored once
@@ -812,26 +859,46 @@ void apply_changes(const int16_t* src, int16_t* dst, const Changes& changes, int
     // have, so a tile is either entirely inside those rows or entirely outside.
     constexpr int kTile = kVecLanes * kTileRegs;
     static_assert(kAcc % kTile == 0 && kHalf % kTile == 0, "tiles must divide both row widths");
+#if defined(USE_AVX2) || defined(USE_AVX512)
+    // Rows are taken in pairs.
+    for (auto* list : {&changes.kps_add, &changes.kps_sub})
+        list->push_if(kZeroRow, list->count % 2 != 0);
+    for (auto* list : {&changes.threat_add, &changes.threat_sub})
+        list->push_if(kZeroRow, list->count % 2 != 0);
+#endif
 
     for (int offset = 0; offset < kAcc; offset += kTile) {
         Vec reg[kTileRegs];
         for (int r = 0; r < kTileRegs; ++r)
             reg[r] = vec_load(src + offset + r * kVecLanes);
 
-        auto add_rows = [&](const int8_t* const* rows, int count) {
-            for (int i = 0; i < count; ++i) {
-                const int8_t* row = rows[i] + offset;
-                for (int r = 0; r < kTileRegs; ++r)
-                    reg[r] = vec_add_row(reg[r], row + r * kVecLanes);
+#if defined(USE_AVX2) || defined(USE_AVX512)
+        auto combine = [&](const int8_t* const* rows, int count, auto&& into) {
+            for (int i = 0; i < count; i += 2) {
+                const int8_t* a = rows[i] + offset;
+                const int8_t* b = rows[i + 1] + offset;
+                for (int r = 0; r < kTileRegs; r += 2) {
+                    const Vec va = vec_load(reinterpret_cast<const int16_t*>(a + r * kVecLanes));
+                    const Vec vb = vec_load(reinterpret_cast<const int16_t*>(b + r * kVecLanes));
+                    reg[r] = into(reg[r], vec_sum_pairs(vec_interleave_lo(va, vb)));
+                    reg[r + 1] = into(reg[r + 1], vec_sum_pairs(vec_interleave_hi(va, vb)));
+                }
             }
+        };
+        auto add_rows = [&](const int8_t* const* rows, int count) { combine(rows, count, vec_add); };
+        auto sub_rows = [&](const int8_t* const* rows, int count) { combine(rows, count, vec_sub); };
+#else
+        auto add_rows = [&](const int8_t* const* rows, int count) {
+            for (int i = 0; i < count; ++i)
+                for (int r = 0; r < kTileRegs; ++r)
+                    reg[r] = vec_add_row(reg[r], rows[i] + offset + r * kVecLanes);
         };
         auto sub_rows = [&](const int8_t* const* rows, int count) {
-            for (int i = 0; i < count; ++i) {
-                const int8_t* row = rows[i] + offset;
+            for (int i = 0; i < count; ++i)
                 for (int r = 0; r < kTileRegs; ++r)
-                    reg[r] = vec_sub_row(reg[r], row + r * kVecLanes);
-            }
+                    reg[r] = vec_sub_row(reg[r], rows[i] + offset + r * kVecLanes);
         };
+#endif
         add_rows(changes.kps_add.rows, changes.kps_add.count);
         sub_rows(changes.kps_sub.rows, changes.kps_sub.count);
         if (offset < threat_width) {
@@ -888,6 +955,24 @@ constexpr PlaneTable make_plane_table() {
 
 constexpr PlaneTable kPlane = make_plane_table();
 
+// One threat, whoever looks at it.
+struct ThreatEdge {
+    int8_t attacker, from, victim, to;  // piece, square, piece, square
+};
+
+struct ThreatEdges {
+    ThreatEdge edge[256];  // 30 pieces see at most 8 others each
+    int count = 0;
+    void push(const NnueFeatures& f, int square, uint64_t victims) {
+        const int8_t attacker = f.board[static_cast<std::size_t>(square)];
+        for (; victims; victims &= victims - 1) {
+            const int victim = lsb(victims);
+            edge[count++] = {attacker, static_cast<int8_t>(square), f.board[static_cast<std::size_t>(victim)],
+                             static_cast<int8_t>(victim)};
+        }
+    }
+};
+
 // What differs between two positions, whoever looks at them. The two need not
 // be related by a move: any pair sharing a king bucket and mirror can be
 // bridged.
@@ -895,90 +980,83 @@ struct Difference {
     const NnueFeatures* from = nullptr;
     const NnueFeatures* to = nullptr;
     uint64_t moved = 0;  // squares whose occupant differs
-    // Attackers' squares with a threat that went or came, and which.
-    uint64_t changed = 0;
-    alignas(kAlign) uint64_t gone[64];
-    alignas(kAlign) uint64_t come[64];
+    ThreatEdges gone, come;
 };
 
 void find_difference(const NnueFeatures& from, const NnueFeatures& to, Difference& d) {
     d.from = &from;
     d.to = &to;
+    d.gone.count = d.come.count = 0;
     uint64_t moved = 0;
-    uint64_t occupied = 0;
-    for (int piece = P; piece <= k; ++piece) {
+    for (int piece = P; piece <= k; ++piece)
         moved |= from.pieces[piece] ^ to.pieces[piece];
-        occupied |= from.pieces[piece] | to.pieces[piece];
-    }
     d.moved = moved;
 
     // A threat survives only if attacker, victim and the attack are all still
     // there; the pieces at both ends are when neither square has `moved`.
-    uint64_t changed = 0;
 #if defined(USE_AVX512)
-    (void)occupied;
+    alignas(kAlign) uint64_t gone[64];
+    alignas(kAlign) uint64_t come[64];
+    uint64_t gone_from = 0;
+    uint64_t come_from = 0;
     const __m512i moved_victims = _mm512_set1_epi64(static_cast<long long>(moved));
     for (int i = 0; i < 64; i += 8) {
         const __m512i before = _mm512_load_si512(from.targets.data() + i);
         const __m512i after = _mm512_load_si512(to.targets.data() + i);
         const __m512i unsafe = _mm512_mask_set1_epi64(moved_victims, static_cast<__mmask8>(moved >> i), -1);
         // gone = before & (~after | unsafe), come = after & (~before | unsafe)
-        const __m512i gone = _mm512_ternarylogic_epi64(before, after, unsafe, 0xB0);
-        const __m512i come = _mm512_ternarylogic_epi64(after, before, unsafe, 0xB0);
-        _mm512_store_si512(d.gone + i, gone);
-        _mm512_store_si512(d.come + i, come);
-        const __m512i any = _mm512_or_si512(gone, come);
-        changed |= static_cast<uint64_t>(_mm512_test_epi64_mask(any, any)) << i;
+        const __m512i g = _mm512_ternarylogic_epi64(before, after, unsafe, 0xB0);
+        const __m512i c = _mm512_ternarylogic_epi64(after, before, unsafe, 0xB0);
+        _mm512_store_si512(gone + i, g);
+        _mm512_store_si512(come + i, c);
+        gone_from |= static_cast<uint64_t>(_mm512_test_epi64_mask(g, g)) << i;
+        come_from |= static_cast<uint64_t>(_mm512_test_epi64_mask(c, c)) << i;
     }
+    for (uint64_t bb = gone_from; bb; bb &= bb - 1)
+        d.gone.push(from, lsb(bb), gone[lsb(bb)]);
+    for (uint64_t bb = come_from; bb; bb &= bb - 1)
+        d.come.push(to, lsb(bb), come[lsb(bb)]);
 #else
+    const uint64_t occupied = colour_pieces(from, white) | colour_pieces(from, black) |
+                              colour_pieces(to, white) | colour_pieces(to, black);
     for (uint64_t bb = occupied; bb; bb &= bb - 1) {
         const int square = lsb(bb);
         const uint64_t before = from.targets[static_cast<std::size_t>(square)];
         const uint64_t after = to.targets[static_cast<std::size_t>(square)];
         const uint64_t unsafe = moved | (0 - ((moved >> square) & 1));
-        const uint64_t gone = before & (~after | unsafe);
-        const uint64_t come = after & (~before | unsafe);
-        d.gone[square] = gone;
-        d.come[square] = come;
-        changed |= static_cast<uint64_t>((gone | come) != 0) << square;
+        d.gone.push(from, square, before & (~after | unsafe));
+        d.come.push(to, square, after & (~before | unsafe));
     }
 #endif
-    d.changed = changed;
 }
 
 // Rows that turn an accumulator for `d.from` into one for `d.to`, both seen
-// through `view`. Starts loading every row, so that they arrive together.
+// through `view`. Starts loading the threat rows, so that they arrive together:
+// too many for the first cache's queue, so the second cache takes them.
 void collect_changes(const Network& net, const View& view, int perspective, const Difference& d, Changes& changes) {
-    const NnueFeatures& from = *d.from;
-    const NnueFeatures& to = *d.to;
-
     const int8_t* kps = net.kps + static_cast<std::size_t>(view.bucket * kKpsPlane) * kAcc;
     const int* kps_plane = kPlane.kps[perspective];
     for (uint64_t bb = d.moved; bb; bb &= bb - 1) {
         const int square = lsb(bb);
         const int oriented = square ^ view.orient;
-        const int before = from.board[static_cast<std::size_t>(square)];
-        const int after = to.board[static_cast<std::size_t>(square)];
+        const int before = d.from->board[static_cast<std::size_t>(square)];
+        const int after = d.to->board[static_cast<std::size_t>(square)];
         changes.kps_sub.push_if(kps + (kps_plane[before & 15] + oriented) * kAcc, before >= 0);
         changes.kps_add.push_if(kps + (kps_plane[after & 15] + oriented) * kAcc, after >= 0);
     }
 
     const std::size_t width = static_cast<std::size_t>(net.threat_width);
-    auto push_rows = [&](RowList<256>& list, const NnueFeatures& f, int square, uint64_t victims) {
-        for (; victims; victims &= victims - 1) {
-            const int victim = lsb(victims);
-            const int index = kThreats.index(perspective, view.orient, f.board[static_cast<std::size_t>(square)], square,
-                                             f.board[static_cast<std::size_t>(victim)], victim);
+    auto push_rows = [&](RowList<256>& list, const ThreatEdges& edges) {
+        for (int i = 0; i < edges.count; ++i) {
+            const ThreatEdge& e = edges.edge[i];
+            const int index = kThreats.index(perspective, view.orient, e.attacker, e.from, e.victim, e.to);
             const int8_t* row = net.threats + static_cast<std::size_t>(index) * width;
-            prefetch_bytes(row, width);
+            prefetch_bytes<2>(row, width);
             list.push(row);
         }
     };
-    for (uint64_t bb = d.changed; bb; bb &= bb - 1) {
-        const int square = lsb(bb);
-        push_rows(changes.threat_sub, from, square, d.gone[square]);
-        push_rows(changes.threat_add, to, square, d.come[square]);
-    }
+    push_rows(changes.threat_sub, d.gone);
+    push_rows(changes.threat_add, d.come);
 }
 
 // Cost of building `f`'s accumulator from the bias, in Changes::cost units.
@@ -1162,9 +1240,11 @@ void encoder_hidden(const Network& net, const NnueFeatures& f, int perspective, 
 }
 
 inline void encoder_narrow(const int32_t* sum, int16_t* gate) {
+    alignas(kAlign) int16_t narrow[kHalf];
     for (int i = 0; i < kHalf; ++i)
-        gate[i] = static_cast<int16_t>(
+        narrow[i] = static_cast<int16_t>(
             std::clamp<int32_t>((sum[i] + (1 << (kPkOutShift - 1))) >> kPkOutShift, INT16_MIN, INT16_MAX));
+    store_ordered(narrow, gate, kHalf);
 }
 
 // What one perspective's pawns add to the gate of each tail, as the side to
@@ -1292,7 +1372,6 @@ void pairwise(const int16_t* acc, const int16_t* gate, uint8_t* out) {
 #if defined(USE_AVX512)
     const __m512i zero = _mm512_setzero_si512();
     const __m512i one = _mm512_set1_epi16(kActOne);
-    const __m512i order = _mm512_setr_epi64(0, 2, 4, 6, 1, 3, 5, 7);
     for (int i = 0; i < kHalf; i += 64) {
         __m512i a0 = _mm512_loadu_si512(acc + i);
         __m512i a1 = _mm512_loadu_si512(acc + i + 32);
@@ -1302,7 +1381,7 @@ void pairwise(const int16_t* acc, const int16_t* gate, uint8_t* out) {
         a1 = _mm512_slli_epi16(_mm512_max_epi16(_mm512_min_epi16(a1, one), zero), 15 - kPairShift);
         const __m512i p0 = _mm512_mulhrs_epi16(a0, _mm512_min_epi16(g0, one));
         const __m512i p1 = _mm512_mulhrs_epi16(a1, _mm512_min_epi16(g1, one));
-        _mm512_storeu_si512(out + i, _mm512_permutexvar_epi64(order, _mm512_packus_epi16(p0, p1)));
+        _mm512_storeu_si512(out + i, _mm512_packus_epi16(p0, p1));
     }
 #elif defined(USE_AVX2)
     const __m256i zero = _mm256_setzero_si256();
@@ -1316,7 +1395,7 @@ void pairwise(const int16_t* acc, const int16_t* gate, uint8_t* out) {
         a1 = _mm256_slli_epi16(_mm256_max_epi16(_mm256_min_epi16(a1, one), zero), 15 - kPairShift);
         const __m256i p0 = _mm256_mulhrs_epi16(a0, _mm256_min_epi16(g0, one));
         const __m256i p1 = _mm256_mulhrs_epi16(a1, _mm256_min_epi16(g1, one));
-        const __m256i packed = _mm256_permute4x64_epi64(_mm256_packus_epi16(p0, p1), 0xD8);
+        const __m256i packed = _mm256_packus_epi16(p0, p1);
         _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + i), packed);
     }
 #elif defined(USE_NEON)
@@ -1377,16 +1456,19 @@ inline int emit_chunks(uint16_t* out, int n, unsigned mask, int base) {
     return n + kNonzero.count[mask];
 }
 
-// Indices of the non-zero 4-byte chunks of x, ascending. `out` needs 8 entries
-// of slack.
+// Indices of the non-zero 4-byte chunks of x, ascending. `out` needs 16
+// entries of slack.
 int find_nonzero_chunks(const uint8_t* x, uint16_t* out) {
     int n = 0;
 #if defined(USE_AVX512)
+    __m512i chunk = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
     for (int i = 0; i < kAcc; i += 64) {
         const __m512i v = _mm512_loadu_si512(x + i);
-        const unsigned mask = _mm512_test_epi32_mask(v, v);
-        n = emit_chunks(out, n, mask & 0xFF, i / 4);
-        n = emit_chunks(out, n, mask >> 8, i / 4 + 8);
+        const __mmask16 mask = _mm512_test_epi32_mask(v, v);
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + n),
+                            _mm512_cvtepi32_epi16(_mm512_maskz_compress_epi32(mask, chunk)));
+        n += count_bits(mask);
+        chunk = _mm512_add_epi32(chunk, _mm512_set1_epi32(16));
     }
 #elif defined(USE_AVX2)
     // Every byte is at most 127, so a chunk is non-zero exactly when it is
@@ -1424,7 +1506,7 @@ int find_nonzero_chunks(const uint8_t* x, uint16_t* out) {
 // l1 = bias + W * x over the non-zero chunks only. One chunk of input meets one
 // 64-byte row of weights: four int8 weights for each of the 16 outputs.
 void l1_forward(const Network& net, int bucket, const uint8_t* x, int32_t* l1) {
-    uint16_t chunks[kL1Chunks + 8];
+    uint16_t chunks[kL1Chunks + 16];
     const int count = find_nonzero_chunks(x, chunks);
     const int8_t* weights = &net.l1w[bucket][0][0];
     const int32_t* bias = net.l1b[bucket];
@@ -1680,7 +1762,7 @@ void reference_accumulator(const Network& net, const NnueFeatures& f, int perspe
     std::memcpy(acc, net.acc_bias, kAcc * sizeof(int16_t));
     auto add = [&](const int8_t* row, int width) {
         for (int i = 0; i < width; ++i)
-            acc[i] = static_cast<int16_t>(acc[i] + row[i]);
+            acc[stored_at(i)] = static_cast<int16_t>(acc[stored_at(i)] + row[i]);
     };
     for_each_feature(
         f, perspective,
@@ -1725,8 +1807,9 @@ void reference_trace(const Network& net, const NnueFeatures& f, int side_to_move
         encoder_hidden(net, f, perspective, s);
         reference_gate(net, s, gate);
         for (int i = 0; i < kHalf; ++i) {
-            const int a = std::clamp<int>(acc[i], 0, kActOne);
-            const int g = std::clamp<int>(acc[kHalf + i] + gate[i], 0, kActOne);
+            const int at = stored_at(i);
+            const int a = std::clamp<int>(acc[at], 0, kActOne);
+            const int g = std::clamp<int>(acc[kHalf + at] + gate[at], 0, kActOne);
             trace.x[static_cast<std::size_t>(side * kHalf + i)] =
                 static_cast<uint8_t>((a * g + (1 << (kPairShift - 1))) >> kPairShift);
         }
