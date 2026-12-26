@@ -16,12 +16,13 @@ Thrawn's ratings are tracked by [CCRL](https://computerchess.org.uk/ccrl/404/).
 | v1.1 | 1898 | - | HCE |
 
 ## Network
-The evaluation is a Chimaera network: a piece-square accumulator with a second
-feature set for piece tension (hanging and pinned pieces, and those attacked by a
-lesser piece), gated by a small pawn-structure encoder. The architecture, the file
-format and the trainer are in
+The evaluation is a Chimaera network, version 2: an accumulator 1024 wide over
+piece placement and every attack between pieces, gated by a small pawn-structure
+encoder, with separate weights for positions with and without queens. It also
+estimates its own error. The architecture, the file format and the trainer are in
 [thrawn-nnue](https://github.com/feftywacky/thrawn-nnue). The engine loads only
-networks in this format; `thrawn-nn-2` and earlier belong to the releases above.
+networks in this format; earlier ones belong to the releases above and to earlier
+revisions.
 
 ## Getting Started
 Download from latest release or build from source. Released binaries have the
@@ -65,7 +66,7 @@ make distclean   # also remove build/
 
 ### Embedded NNUE network
 
-The default network is compiled directly into the binary (`nn/chimaera-50b-s214.nnue`
+The default network is compiled directly into the binary (`nn/chimaera-v2-5b-s200.nnue`
 is embedded via `.incbin` at `src/nnue_embedded_data.S`). To embed a different
 one:
 

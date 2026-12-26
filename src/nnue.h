@@ -28,7 +28,7 @@ void nnue_prefetch_eval(thrawn::Position* pos);
 inline void nnue_on_move(thrawn::Position* pos, int child_ply) {
     pos->nnue_stack[static_cast<std::size_t>(child_ply)].invalidate();
 }
-// A null move changes neither the pieces nor their tension flags, so the child
+// A null move changes neither the pieces nor what they attack, so the child
 // shares the parent's accumulators outright.
 void nnue_on_null_move(thrawn::Position* pos, int child_ply);
 // The board at ply 0 was replaced (new FEN, game move, new network).
@@ -46,7 +46,7 @@ void nnue_prepare_children(thrawn::Position* pos);
 // through the same incremental SIMD path the search uses. Matches the
 // trainer's `inspect eval` line for the same network and position.
 std::string nnue_trace_line(thrawn::Position* pos);
-// "w kps=.. ten=.. pk=.. ; b kps=.. ten=.. pk=..": sorted active feature
+// "w kps=.. thr=.. pk=.. ; b kps=.. thr=.. pk=..": sorted active feature
 // indices of both perspectives. Matches the trainer's `inspect features`.
 std::string nnue_feature_line(const thrawn::Position* pos);
 // Evaluates through the search path and through a from-scratch scalar

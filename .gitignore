@@ -23,7 +23,7 @@ build/
 
 *.nnue
 # The default network
-!nn/chimaera-50b-s214.nnue
+!nn/chimaera-v2-5b-s200.nnue
 
 # Local tuning binaries/books
 tools/Thrawn
