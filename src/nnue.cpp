@@ -1707,14 +1707,10 @@ inline int to_doubt(int32_t out) {
     return static_cast<int>(std::clamp<int64_t>(static_cast<int64_t>(out) * kDoubtOne / kOutOne, 0, kMaxDoubt));
 }
 
-struct Evaluation {
-    int cp = 0;
-    int doubt = 0;
-};
-
 // Everything after the pairwise activation. `x` holds the side to move's half
-// first; `gates` weigh the tails if there are several.
-Evaluation forward(const Network& net, int bucket, const uint8_t* x, const int32_t* gates, Trace* trace) {
+// first; `gates` weigh the tails if there are several. The error estimate is
+// worked out for traces only: nothing in the search uses it.
+int forward(const Network& net, int bucket, const uint8_t* x, const int32_t* gates, Trace* trace) {
     alignas(kAlign) int32_t l1[kL1];
     alignas(kAlign) int16_t y[kL2In];
     alignas(kAlign) int32_t l2[kL2];
@@ -1735,21 +1731,19 @@ Evaluation forward(const Network& net, int bucket, const uint8_t* x, const int32
         }
     }
 
-    Evaluation result;
-    result.cp = to_centipawns(net, out);
-    if (net.has_doubt) {
-        l2_forward(net.doubt_tail, bucket, y, l2);
-        result.doubt = to_doubt(l3_forward(net.doubt_tail, bucket, l2));
-    }
+    const int cp = to_centipawns(net, out);
     if (trace != nullptr) {
         std::copy(l1, l1 + kL1, trace->l1.begin());
         trace->bucket = bucket;
         std::copy(x, x + kAcc, trace->x.begin());
         trace->out = out;
-        trace->cp = result.cp;
-        trace->doubt = result.doubt;
+        trace->cp = cp;
+        if (net.has_doubt) {
+            l2_forward(net.doubt_tail, bucket, y, l2);
+            trace->doubt = to_doubt(l3_forward(net.doubt_tail, bucket, l2));
+        }
     }
-    return result;
+    return cp;
 }
 
 // ---------------------------------------------------------------------------
@@ -1881,9 +1875,9 @@ inline NnueState& prepare_features(thrawn::Position* pos, const Network& net) {
     return state;
 }
 
-Evaluation evaluate_position(thrawn::Position* pos, const Network& net, Trace* trace) {
+int evaluate_position(thrawn::Position* pos, const Network& net, Trace* trace) {
     if (!has_both_kings(pos))
-        return {};
+        return 0;
 
     const int ply = pos->ply;
     const int side_to_move = pos->colour_to_move;
@@ -1893,7 +1887,7 @@ Evaluation evaluate_position(thrawn::Position* pos, const Network& net, Trace* t
         NnueFeatures features;
         compute_features(pos, features);
         reference_trace(net, features, side_to_move, result);
-        return {result.cp, result.doubt};
+        return result.cp;
     }
 
     NnueState& state = prepare_features(pos, net);
@@ -2001,20 +1995,19 @@ void nnue_prefetch_eval(thrawn::Position* pos) {
     prefetch_bytes(&pos->nnue_stack.eval_cache().entry(pos->zobristKey), 1);
 }
 
-int nnue_evaluate(thrawn::Position* pos, int* doubt) {
+int nnue_evaluate(thrawn::Position* pos) {
     const Network* net = current_network();
     if (net == nullptr)
         return 0;
 
     const uint64_t key = pos->zobristKey ^ (net->generation * 0x9E3779B97F4A7C15ULL);
     uint64_t& entry = pos->nnue_stack.eval_cache().entry(pos->zobristKey);
-    if (((entry ^ key) >> 24) != 0) {
-        const Evaluation value = evaluate_position(pos, *net, nullptr);
-        entry = (key & ~uint64_t{0xFFFFFF}) | static_cast<uint64_t>(value.doubt) << 16 | static_cast<uint16_t>(value.cp);
-    }
-    if (doubt != nullptr)
-        *doubt = static_cast<int>(entry >> 16 & 0xFF);
-    return static_cast<int16_t>(entry & 0xFFFF);
+    if (((entry ^ key) >> 16) == 0)
+        return static_cast<int16_t>(entry & 0xFFFF);
+
+    const int value = evaluate_position(pos, *net, nullptr);
+    entry = (key & ~uint64_t{0xFFFF}) | static_cast<uint16_t>(value);
+    return value;
 }
 
 void nnue_prepare_children(thrawn::Position* pos) {

@@ -16,10 +16,8 @@ void nnue_init(const char* evalFile);
 bool nnue_loaded();
 
 // Static evaluation of the position at pos->ply, in centipawns for the side to
-// move. Accumulators are brought up to date here, not in make_move. `doubt`
-// receives the network's estimate of how far off that is: the expected error of
-// the win probability, in 1/1024 (0 if the network does not estimate it).
-int nnue_evaluate(thrawn::Position* pos, int* doubt = nullptr);
+// move. Accumulators are brought up to date here, not in make_move.
+int nnue_evaluate(thrawn::Position* pos);
 
 // Starts loading the cached eval of a position that is about to be searched.
 void nnue_prefetch_eval(thrawn::Position* pos);
