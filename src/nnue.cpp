@@ -191,6 +191,11 @@ constexpr int stored_at(int i) {
     return i - within + (within & 8) / 8 * (kOrderBlock / 2) + (within >> 4) * 8 + (within & 7);
 }
 
+// The x86 instruction that applies a pair of rows multiplies unsigned bytes by
+// signed ones. The signed ones are the signs of the two rows, so the rows have to
+// be unsigned: this is added to every weight when the network is loaded.
+constexpr int kRowBias = kOrderBlock == 1 ? 0 : 128;
+
 // Moves `count` values from the order of a row to that of the accumulator.
 void store_ordered(const int16_t* values, int16_t* out, int count) {
     constexpr int kStep = kOrderBlock == 1 ? 1 : 8;  // neighbours that stay together
@@ -208,8 +213,9 @@ struct Tail {
 };
 
 struct Network {
-    // The large tables are used in place, in file order. Every one starts on a
-    // 64-byte boundary of the file, and the file is held 64-byte aligned.
+    // The large tables are used in place, in file order, the first two with
+    // kRowBias added. Every one starts on a 64-byte boundary of the file, and
+    // the file is held 64-byte aligned.
     const int8_t* kps = nullptr;        // [kKpsInputs][kAcc]
     const int8_t* threats = nullptr;    // [kThreatInputs][threat_width]
     const int16_t* pk1w = nullptr;      // [kPkInputs][kPkHidden]
@@ -269,8 +275,9 @@ int64_t magnitude(T value) {
     return value < 0 ? -static_cast<int64_t>(value) : static_cast<int64_t>(value);
 }
 
-// Builds a Network over `data`, which must be 64-byte aligned and outlive it.
-bool parse_network(const unsigned char* data, std::size_t size, Network& net, std::string& error) {
+// Builds a Network over the file in `data`, which must be 64-byte aligned and
+// outlive it. The rows in it are biased on the way.
+bool parse_network(unsigned char* data, std::size_t size, Network& net, std::string& error) {
     if (!host_is_little_endian()) {
         error = "big-endian hosts are not supported";
         return false;
@@ -313,20 +320,22 @@ bool parse_network(const unsigned char* data, std::size_t size, Network& net, st
 
     std::size_t at = kHeaderSize;
     bool truncated = false;
-    auto take = [&](std::size_t bytes) -> const unsigned char* {
-        const unsigned char* p = data + at;
+    auto take = [&](std::size_t bytes) -> unsigned char* {
+        unsigned char* p = data + at;
         if (bytes > size - std::min(at, size))
             truncated = true;
         at += bytes;
         return p;
     };
-    auto take_i8 = [&](std::size_t n) { return reinterpret_cast<const int8_t*>(take(n)); };
+    auto take_i8 = [&](std::size_t n) { return reinterpret_cast<int8_t*>(take(n)); };
     auto take_i16 = [&](std::size_t n) { return reinterpret_cast<const int16_t*>(take(n * sizeof(int16_t))); };
     auto take_i32 = [&](std::size_t n) { return reinterpret_cast<const int32_t*>(take(n * sizeof(int32_t))); };
 
-    net.kps = take_i8(static_cast<std::size_t>(kKpsInputs) * kAcc);
+    const std::size_t kps_weights = static_cast<std::size_t>(kKpsInputs) * kAcc;
+    int8_t* kps = take_i8(kps_weights);
     const int16_t* acc_bias = take_i16(kAcc);
-    net.threats = take_i8(static_cast<std::size_t>(kThreatInputs) * threat_width);
+    const std::size_t threat_weights = static_cast<std::size_t>(kThreatInputs) * threat_width;
+    int8_t* threats = take_i8(threat_weights);
     net.pk1w = take_i16(kPkInputs * kPkHidden);
     net.pk1b = take_i16(kPkHidden);
     const int8_t* pk2w = take_i8(kPkHidden * kHalf);            // [hidden][output]
@@ -447,7 +456,18 @@ bool parse_network(const unsigned char* data, std::size_t size, Network& net, st
     for (int e = 0; e < net.experts; ++e)
         if (!tail_fits(net.tail[e]))
             return false;
-    return !net.has_doubt || tail_fits(net.doubt_tail);
+    if (net.has_doubt && !tail_fits(net.doubt_tail))
+        return false;
+
+    auto add_bias = [](int8_t* rows, std::size_t weights) {
+        for (std::size_t i = 0; i < weights; ++i)
+            rows[i] = static_cast<int8_t>(rows[i] + kRowBias);
+    };
+    add_bias(kps, kps_weights);
+    add_bias(threats, threat_weights);
+    net.kps = kps;
+    net.threats = threats;
+    return true;
 }
 
 std::unique_ptr<Network> load_network_from_file(const std::string& path, std::string& error) {
@@ -479,8 +499,7 @@ std::unique_ptr<Network> load_embedded_network(std::string& error) {
     auto net = std::make_unique<Network>();
     net->storage = allocate_aligned(size);
     std::memcpy(net->storage.get(), g_embedded_nnue_data, size);
-    const unsigned char* data = net->storage.get();
-    if (!parse_network(data, size, *net, error))
+    if (!parse_network(net->storage.get(), size, *net, error))
         return nullptr;
     return net;
 }
@@ -801,17 +820,19 @@ struct RowList {
     }
 };
 
-// Rows to add and remove. One piece per square bounds the piece-square lists
-// at 64 rows; 30 pieces that each see at most 8 others bound the threat lists.
+// Rows to add and remove: the piece-square rows, then the threat rows. One piece
+// per square bounds the former at 64, 30 pieces that each see at most 8 others
+// the latter at 240.
 struct Changes {
-    RowList<64> kps_add, kps_sub;
-    RowList<256> threat_add, threat_sub;
+    RowList<320> add, sub;
+    int kps_add = 0;  // how many of the rows are piece-square rows
+    int kps_sub = 0;
 
     // In units of half an accumulator pass.
     int cost(int threat_cost) const {
-        return 2 * (kps_add.count + kps_sub.count) + threat_cost * (threat_add.count + threat_sub.count);
+        return threat_cost * (add.count + sub.count) + (2 - threat_cost) * (kps_add + kps_sub);
     }
-    void clear() { kps_add.count = kps_sub.count = threat_add.count = threat_sub.count = 0; }
+    void clear() { add.count = sub.count = kps_add = kps_sub = 0; }
 };
 
 // kTileRegs: registers per accumulator tile.
@@ -822,10 +843,10 @@ constexpr int kTileRegs = 16;
 inline Vec vec_load(const int16_t* p) { return _mm512_loadu_si512(p); }
 inline void vec_store(int16_t* p, Vec v) { _mm512_storeu_si512(p, v); }
 inline Vec vec_add(Vec a, Vec b) { return _mm512_add_epi16(a, b); }
-inline Vec vec_sub(Vec a, Vec b) { return _mm512_sub_epi16(a, b); }
 inline Vec vec_interleave_lo(Vec a, Vec b) { return _mm512_unpacklo_epi8(a, b); }
 inline Vec vec_interleave_hi(Vec a, Vec b) { return _mm512_unpackhi_epi8(a, b); }
-inline Vec vec_sum_pairs(Vec v) { return _mm512_maddubs_epi16(_mm512_set1_epi8(1), v); }
+inline Vec vec_set(int v) { return _mm512_set1_epi16(static_cast<short>(v)); }
+inline Vec vec_multiply_add(Vec rows, Vec signs) { return _mm512_maddubs_epi16(rows, signs); }
 #elif defined(USE_AVX2)
 using Vec = __m256i;
 constexpr int kVecLanes = 16;
@@ -833,10 +854,10 @@ constexpr int kTileRegs = 8;
 inline Vec vec_load(const int16_t* p) { return _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p)); }
 inline void vec_store(int16_t* p, Vec v) { _mm256_storeu_si256(reinterpret_cast<__m256i*>(p), v); }
 inline Vec vec_add(Vec a, Vec b) { return _mm256_add_epi16(a, b); }
-inline Vec vec_sub(Vec a, Vec b) { return _mm256_sub_epi16(a, b); }
 inline Vec vec_interleave_lo(Vec a, Vec b) { return _mm256_unpacklo_epi8(a, b); }
 inline Vec vec_interleave_hi(Vec a, Vec b) { return _mm256_unpackhi_epi8(a, b); }
-inline Vec vec_sum_pairs(Vec v) { return _mm256_maddubs_epi16(_mm256_set1_epi8(1), v); }
+inline Vec vec_set(int v) { return _mm256_set1_epi16(static_cast<short>(v)); }
+inline Vec vec_multiply_add(Vec rows, Vec signs) { return _mm256_maddubs_epi16(rows, signs); }
 #elif defined(USE_NEON)
 using Vec = int16x8_t;
 constexpr int kVecLanes = 8;
@@ -848,80 +869,91 @@ inline Vec vec_sub_row(Vec a, const int8_t* p) { return vsubw_s8(a, vld1_s8(p));
 #endif
 
 #if defined(USE_AVX2) || defined(USE_AVX512)
-alignas(kAlign) constexpr int8_t kZeroRow[kAcc] = {};
+// What a row of zeros looks like with the bias.
+struct ZeroRow {
+    alignas(kAlign) std::array<uint8_t, kAcc> values{};
+    constexpr ZeroRow() {
+        for (auto& value : values)
+            value = kRowBias;
+    }
+};
+constexpr ZeroRow kZeroRow;
 #endif
 
-void apply_changes(const int16_t* src, int16_t* dst, Changes& changes, int threat_width) {
 #if defined(CHIMAERA_SIMD)
-    // One tile of the accumulator lives in registers while every row is
-    // applied to it, so each accumulator element is loaded and stored once
-    // however many rows change. Tiles divide both widths a threat row can
-    // have, so a tile is either entirely inside those rows or entirely outside.
+// Elements [from, to) of dst = src + the added rows - the removed ones.
+//
+// One tile of the accumulator lives in registers while every row is applied to
+// it, so each accumulator element is loaded and stored once however many rows
+// change.
+void apply_rows(const int16_t* src, int16_t* dst, int from, int to, const int8_t* const* add, int adds,
+                const int8_t* const* sub, int subs) {
     constexpr int kTile = kVecLanes * kTileRegs;
-    static_assert(kAcc % kTile == 0 && kHalf % kTile == 0, "tiles must divide both row widths");
+    static_assert(kHalf % kTile == 0, "tiles must divide the width of every row");
 #if defined(USE_AVX2) || defined(USE_AVX512)
-    // Rows are taken in pairs.
-    for (auto* list : {&changes.kps_add, &changes.kps_sub})
-        list->push_if(kZeroRow, list->count % 2 != 0);
-    for (auto* list : {&changes.threat_add, &changes.threat_sub})
-        list->push_if(kZeroRow, list->count % 2 != 0);
+    // Rows are taken in pairs: one added and one removed as long as there are
+    // both, where the bias cancels, then two of the kind that is left.
+    const int mixed = std::min(adds, subs);
+    const int all = std::max(adds, subs);
+    const int8_t* const* rest = adds > subs ? add : sub;
+    const int sign = adds > subs ? 1 : -1;
+    // Low byte: the sign of the first row of a pair. High byte: of the second.
+    const Vec one_of_each = vec_set((-1 * 256) | 1);
+    const Vec two_alike = vec_set((sign * 256) | (sign & 0xFF));
+    const Vec unbias = vec_set(-sign * 2 * kRowBias * ((all - mixed + 1) / 2));
+    const int8_t* zero = reinterpret_cast<const int8_t*>(kZeroRow.values.data());
 #endif
 
-    for (int offset = 0; offset < kAcc; offset += kTile) {
+    for (int offset = from; offset < to; offset += kTile) {
         Vec reg[kTileRegs];
-        for (int r = 0; r < kTileRegs; ++r)
-            reg[r] = vec_load(src + offset + r * kVecLanes);
-
 #if defined(USE_AVX2) || defined(USE_AVX512)
-        auto combine = [&](const int8_t* const* rows, int count, auto&& into) {
-            for (int i = 0; i < count; i += 2) {
-                const int8_t* a = rows[i] + offset;
-                const int8_t* b = rows[i + 1] + offset;
-                for (int r = 0; r < kTileRegs; r += 2) {
-                    const Vec va = vec_load(reinterpret_cast<const int16_t*>(a + r * kVecLanes));
-                    const Vec vb = vec_load(reinterpret_cast<const int16_t*>(b + r * kVecLanes));
-                    reg[r] = into(reg[r], vec_sum_pairs(vec_interleave_lo(va, vb)));
-                    reg[r + 1] = into(reg[r + 1], vec_sum_pairs(vec_interleave_hi(va, vb)));
-                }
+        for (int r = 0; r < kTileRegs; ++r)
+            reg[r] = vec_add(unbias, vec_load(src + offset + r * kVecLanes));
+        auto apply_pair = [&](const int8_t* a, const int8_t* b, Vec signs) {
+            for (int r = 0; r < kTileRegs; r += 2) {
+                const Vec va = vec_load(reinterpret_cast<const int16_t*>(a + offset + r * kVecLanes));
+                const Vec vb = vec_load(reinterpret_cast<const int16_t*>(b + offset + r * kVecLanes));
+                reg[r] = vec_add(reg[r], vec_multiply_add(vec_interleave_lo(va, vb), signs));
+                reg[r + 1] = vec_add(reg[r + 1], vec_multiply_add(vec_interleave_hi(va, vb), signs));
             }
         };
-        auto add_rows = [&](const int8_t* const* rows, int count) { combine(rows, count, vec_add); };
-        auto sub_rows = [&](const int8_t* const* rows, int count) { combine(rows, count, vec_sub); };
+        for (int i = 0; i < mixed; ++i)
+            apply_pair(add[i], sub[i], one_of_each);
+        for (int i = mixed; i < all; i += 2)
+            apply_pair(rest[i], i + 1 < all ? rest[i + 1] : zero, two_alike);
 #else
-        auto add_rows = [&](const int8_t* const* rows, int count) {
-            for (int i = 0; i < count; ++i)
-                for (int r = 0; r < kTileRegs; ++r)
-                    reg[r] = vec_add_row(reg[r], rows[i] + offset + r * kVecLanes);
-        };
-        auto sub_rows = [&](const int8_t* const* rows, int count) {
-            for (int i = 0; i < count; ++i)
-                for (int r = 0; r < kTileRegs; ++r)
-                    reg[r] = vec_sub_row(reg[r], rows[i] + offset + r * kVecLanes);
-        };
+        for (int r = 0; r < kTileRegs; ++r)
+            reg[r] = vec_load(src + offset + r * kVecLanes);
+        for (int i = 0; i < adds; ++i)
+            for (int r = 0; r < kTileRegs; ++r)
+                reg[r] = vec_add_row(reg[r], add[i] + offset + r * kVecLanes);
+        for (int i = 0; i < subs; ++i)
+            for (int r = 0; r < kTileRegs; ++r)
+                reg[r] = vec_sub_row(reg[r], sub[i] + offset + r * kVecLanes);
 #endif
-        add_rows(changes.kps_add.rows, changes.kps_add.count);
-        sub_rows(changes.kps_sub.rows, changes.kps_sub.count);
-        if (offset < threat_width) {
-            add_rows(changes.threat_add.rows, changes.threat_add.count);
-            sub_rows(changes.threat_sub.rows, changes.threat_sub.count);
-        }
-
         for (int r = 0; r < kTileRegs; ++r)
             vec_store(dst + offset + r * kVecLanes, reg[r]);
     }
+}
 #else
+void apply_rows(const int16_t* src, int16_t* dst, int from, int to, const int8_t* const* add, int adds,
+                const int8_t* const* sub, int subs) {
     if (dst != src)
-        std::memcpy(dst, src, kAcc * sizeof(int16_t));
-    auto apply = [&](const int8_t* const* rows, int count, int width, int sign) {
+        std::memcpy(dst + from, src + from, static_cast<std::size_t>(to - from) * sizeof(int16_t));
+    auto apply = [&](const int8_t* const* rows, int count, int sign) {
         for (int i = 0; i < count; ++i)
-            for (int j = 0; j < width; ++j)
+            for (int j = from; j < to; ++j)
                 dst[j] = static_cast<int16_t>(dst[j] + sign * rows[i][j]);
     };
-    apply(changes.kps_add.rows, changes.kps_add.count, kAcc, 1);
-    apply(changes.kps_sub.rows, changes.kps_sub.count, kAcc, -1);
-    apply(changes.threat_add.rows, changes.threat_add.count, threat_width, 1);
-    apply(changes.threat_sub.rows, changes.threat_sub.count, threat_width, -1);
+    apply(add, adds, 1);
+    apply(sub, subs, -1);
+}
 #endif
+
+void apply_changes(const int16_t* src, int16_t* dst, const Changes& changes, int threat_width) {
+    apply_rows(src, dst, 0, threat_width, changes.add.rows, changes.add.count, changes.sub.rows, changes.sub.count);
+    if (threat_width < kAcc)
+        apply_rows(src, dst, threat_width, kAcc, changes.add.rows, changes.kps_add, changes.sub.rows, changes.kps_sub);
 }
 
 // ---------------------------------------------------------------------------
@@ -1041,12 +1073,15 @@ void collect_changes(const Network& net, const View& view, int perspective, cons
         const int oriented = square ^ view.orient;
         const int before = d.from->board[static_cast<std::size_t>(square)];
         const int after = d.to->board[static_cast<std::size_t>(square)];
-        changes.kps_sub.push_if(kps + (kps_plane[before & 15] + oriented) * kAcc, before >= 0);
-        changes.kps_add.push_if(kps + (kps_plane[after & 15] + oriented) * kAcc, after >= 0);
+        changes.sub.push_if(kps + (kps_plane[before & 15] + oriented) * kAcc, before >= 0);
+        changes.add.push_if(kps + (kps_plane[after & 15] + oriented) * kAcc, after >= 0);
     }
 
+    changes.kps_sub = changes.sub.count;
+    changes.kps_add = changes.add.count;
+
     const std::size_t width = static_cast<std::size_t>(net.threat_width);
-    auto push_rows = [&](RowList<256>& list, const ThreatEdges& edges) {
+    auto push_rows = [&](RowList<320>& list, const ThreatEdges& edges) {
         for (int i = 0; i < edges.count; ++i) {
             const ThreatEdge& e = edges.edge[i];
             const int index = kThreats.index(perspective, view.orient, e.attacker, e.from, e.victim, e.to);
@@ -1055,8 +1090,8 @@ void collect_changes(const Network& net, const View& view, int perspective, cons
             list.push(row);
         }
     };
-    push_rows(changes.threat_sub, d.gone);
-    push_rows(changes.threat_add, d.come);
+    push_rows(changes.sub, d.gone);
+    push_rows(changes.add, d.come);
 }
 
 // Cost of building `f`'s accumulator from the bias, in Changes::cost units.
@@ -1208,7 +1243,7 @@ inline Sum dot4_add(Sum sum, Chunk in, const int8_t* w) {
 // non-VNNI x86 form from saturating and lets NEON treat the bytes as signed.
 
 #if defined(CHIMAERA_SIMD)
-inline uint32_t load_chunk(const uint8_t* bytes, int chunk) {
+inline uint32_t load_chunk(const uint8_t* bytes, std::size_t chunk) {
     uint32_t value;
     std::memcpy(&value, bytes + 4 * chunk, sizeof(value));
     return value;
@@ -1267,15 +1302,16 @@ void compute_gate(const Network& net, const NnueFeatures& f, int perspective, Nn
 
     alignas(kAlign) int32_t sum[kHalf];
 #if defined(CHIMAERA_SIMD)
-    // 64 outputs stay in registers while every chunk of hidden units is
-    // applied to them. Chunks whose four units are all inactive are skipped.
-    constexpr int kTile = 64;
-    constexpr int kRegs = kTile / kSumLanes;
+    // A tile of outputs stays in registers while every chunk of hidden units is
+    // applied to it. Chunks whose four units are all inactive are skipped.
+    constexpr int kRegs = kSumLanes == 8 ? 8 : 16;
+    constexpr int kTile = kRegs * kSumLanes;
+    static_assert(kHalf % kTile == 0, "tiles must divide the encoder's output");
     for (int base = 0; base < kHalf; base += kTile) {
         Sum reg[kRegs];
         for (int r = 0; r < kRegs; ++r)
             reg[r] = sum_load(net.pk2b + base + r * kSumLanes);
-        for (int chunk = 0; chunk < kPkChunks; ++chunk) {
+        for (std::size_t chunk = 0; chunk < kPkChunks; ++chunk) {
             const uint32_t bytes = load_chunk(s, chunk);
             if (bytes == 0)
                 continue;
@@ -1507,38 +1543,39 @@ int find_nonzero_chunks(const uint8_t* x, uint16_t* out) {
 // 64-byte row of weights: four int8 weights for each of the 16 outputs.
 void l1_forward(const Network& net, int bucket, const uint8_t* x, int32_t* l1) {
     uint16_t chunks[kL1Chunks + 16];
-    const int count = find_nonzero_chunks(x, chunks);
+    const std::size_t count = static_cast<std::size_t>(find_nonzero_chunks(x, chunks));
     const int8_t* weights = &net.l1w[bucket][0][0];
     const int32_t* bias = net.l1b[bucket];
 
 #if defined(CHIMAERA_SIMD)
-    // Two sets of sums, fed alternately, so consecutive chunks do not wait on
-    // each other's accumulation.
+    // Four sets of sums, fed in turn, so that consecutive chunks do not wait for
+    // each other.
     constexpr int kRegs = kL1 / kSumLanes;
-    Sum sum[2][kRegs];
+    constexpr std::size_t kSets = 4;
+    Sum sum[kSets][kRegs];
     for (int r = 0; r < kRegs; ++r) {
         sum[0][r] = sum_load(bias + r * kSumLanes);
-        sum[1][r] = sum_zero();
+        for (std::size_t set = 1; set < kSets; ++set)
+            sum[set][r] = sum_zero();
     }
-    auto step = [&](Sum* into, int chunk) {
+    auto step = [&](Sum* into, std::size_t chunk) {
         const Chunk in = chunk_broadcast(load_chunk(x, chunk));
         const int8_t* w = weights + chunk * (kL1 * 4);
         for (int r = 0; r < kRegs; ++r)
             into[r] = dot4_add(into[r], in, w + r * kSumLanes * 4);
     };
-    int i = 0;
-    for (; i + 1 < count; i += 2) {
-        step(sum[0], chunks[i]);
-        step(sum[1], chunks[i + 1]);
-    }
-    if (i < count)
+    std::size_t i = 0;
+    for (; i + kSets <= count; i += kSets)
+        for (std::size_t set = 0; set < kSets; ++set)
+            step(sum[set], chunks[i + set]);
+    for (; i < count; ++i)
         step(sum[0], chunks[i]);
     for (int r = 0; r < kRegs; ++r)
-        sum_store(l1 + r * kSumLanes, sum_add(sum[0][r], sum[1][r]));
+        sum_store(l1 + r * kSumLanes, sum_add(sum_add(sum[0][r], sum[1][r]), sum_add(sum[2][r], sum[3][r])));
 #else
     for (int o = 0; o < kL1; ++o)
         l1[o] = bias[o];
-    for (int i = 0; i < count; ++i) {
+    for (std::size_t i = 0; i < count; ++i) {
         const int chunk = chunks[i];
         const int8_t* w = weights + chunk * (kL1 * 4);
         for (int o = 0; o < kL1; ++o)
@@ -1756,7 +1793,7 @@ void reference_accumulator(const Network& net, const NnueFeatures& f, int perspe
     std::memcpy(acc, net.acc_bias, kAcc * sizeof(int16_t));
     auto add = [&](const int8_t* row, int width) {
         for (int i = 0; i < width; ++i)
-            acc[stored_at(i)] = static_cast<int16_t>(acc[stored_at(i)] + row[i]);
+            acc[stored_at(i)] = static_cast<int16_t>(acc[stored_at(i)] + static_cast<int8_t>(row[i] - kRowBias));
     };
     for_each_feature(
         f, perspective,
