@@ -13,10 +13,10 @@ namespace thrawn {
 // Chimaera network dimensions the position state depends on. The rest of the
 // architecture lives in nnue.cpp; the format contract is
 // thrawn-nnue/docs/chimaera_spec.md.
-constexpr int NNUE_ACC_SIZE = 768;                   // accumulator width per perspective
+constexpr int NNUE_ACC_SIZE = 1024;                  // accumulator width per perspective
 constexpr int NNUE_HALF_SIZE = NNUE_ACC_SIZE / 2;    // pairwise output per perspective
-constexpr int NNUE_TENSION_PLANES = 3;               // lesser, hanging, pinned
-constexpr int NNUE_KING_KEYS = 16;                   // king bucket x horizontal mirror
+constexpr int NNUE_KING_KEYS = 32;                   // (their queen, king bucket) x horizontal mirror
+constexpr int NNUE_MAX_EXPERTS = 8;                  // output tails the pawn encoder can weigh
 constexpr int NNUE_PK_CACHE_SIZE = 4096;             // pawn encoder cache entries
 constexpr int NNUE_EVAL_CACHE_SIZE = 32768;          // evals kept per search thread
 constexpr int NNUE_SIMD_ALIGNMENT = 64;
@@ -25,14 +25,16 @@ static_assert((NNUE_PK_CACHE_SIZE & (NNUE_PK_CACHE_SIZE - 1)) == 0, "cache size 
 static_assert((NNUE_EVAL_CACHE_SIZE & (NNUE_EVAL_CACHE_SIZE - 1)) == 0, "cache size must be a power of two");
 
 // Everything an accumulator encodes, independent of perspective: where the
-// pieces are and which of them carry each tension flag. Accumulators are
-// updated by diffing two of these, so any two positions with the same king
-// bucket can be bridged - one ply apart, several plies apart, or a cached
-// position from another branch.
+// pieces are and which of them attack which. Accumulators are updated by
+// diffing two of these, so any two positions with the same king bucket can be
+// bridged - one ply apart, several plies apart, or a cached position from
+// another branch.
 struct NnueFeatures {
-    std::array<uint64_t, 12> pieces;
-    std::array<uint64_t, NNUE_TENSION_PLANES> tension;
+    // For the piece on each square, the pieces it attacks or defends that the
+    // network has an input for. Zero for an empty square.
+    alignas(NNUE_SIMD_ALIGNMENT) std::array<uint64_t, 64> targets;
     std::array<int8_t, 64> board;  // piece on each square, -1 when empty
+    std::array<uint64_t, 12> pieces;
 };
 
 // Per-ply NNUE state. make_move only marks a ply as not computed; an
@@ -77,6 +79,9 @@ struct NnueRefreshCache {
 // never on a hash alone.
 struct alignas(NNUE_SIMD_ALIGNMENT) NnuePkEntry {
     alignas(NNUE_SIMD_ALIGNMENT) std::array<int16_t, NNUE_HALF_SIZE> embedding;
+    // What these pawns add to each tail's gate when this perspective is the
+    // side to move, and when it is the other side.
+    std::array<std::array<int32_t, NNUE_MAX_EXPERTS>, 2> gates;
     uint64_t white_pawns;
     uint64_t black_pawns;
     uint32_t context;      // perspective, mirror and king zones

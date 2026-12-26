@@ -45,34 +45,35 @@ using thrawn::NnueState;
 // Architecture
 //
 //   per perspective:
-//     accumulator (768) = bias + piece-square rows (768 wide)
-//                              + tension rows (384 wide, into the first half)
-//     gate        (384) = pawn encoder: 101 -> 64 (SCReLU) -> 384, cached
-//     x[i]              = crelu(acc[i]) * crelu(acc[i + 384] + gate[i])
+//     accumulator (1024) = bias + piece-square rows + threat rows
+//     gate         (512) = pawn encoder: 101 -> 64 (SCReLU) -> 512, cached
+//     x[i]               = crelu(acc[i]) * crelu(acc[i + 512] + gate[i])
 //
-//   so each pairwise product has one factor shaped by piece tension and one
-//   shaped by pawn structure.
-//   [x(side to move), x(other side)] (768) -> 16 -> [crelu, square] (32)
-//                                          -> 32 (crelu) -> 1, per output bucket
+//   Threat rows cover the whole accumulator or only its first half, as the
+//   network's header says. In the second case each pairwise product has one
+//   factor shaped by threats and one shaped by pawn structure.
+//
+//   y = [x(side to move), x(other side)] (1024) -> 16 -> [crelu, square] (32)
+//   tail: y -> 32 (crelu) -> 1
+//
+//   L1 and the tail have weights per output bucket. A network may have several
+//   tails, summed with weights that the pawn encoder's hidden layer chooses,
+//   and one more that estimates the error of the evaluation.
 // ---------------------------------------------------------------------------
 
 constexpr int kAcc = thrawn::NNUE_ACC_SIZE;
 constexpr int kHalf = thrawn::NNUE_HALF_SIZE;
 constexpr int kAlign = thrawn::NNUE_SIMD_ALIGNMENT;
 
-// Piece-square block: king bucket x (own P N B R Q K, their P N B R Q K) x square.
+// Piece-square block: (their queen is on the board, king bucket) x
+// (own P N B R Q K, their P N B R Q K) x square.
 constexpr int kKingBuckets = 8;
+constexpr int kKpsBuckets = 2 * kKingBuckets;
 constexpr int kKpsPlane = 12 * 64;
-constexpr int kKpsInputs = kKingBuckets * kKpsPlane;
+constexpr int kKpsInputs = kKpsBuckets * kKpsPlane;
 
-// Tension block: flag x (own P N B R Q, their P N B R Q) x square.
-constexpr int kTenLesser = 0;
-constexpr int kTenHanging = 1;
-constexpr int kTenPinned = 2;
-constexpr int kTenFlags = thrawn::NNUE_TENSION_PLANES;
-constexpr int kTenPlane = 10 * 64;
-constexpr int kTenInputs = kTenFlags * kTenPlane;
-constexpr int kTenWidth = kHalf;  // tension rows cover accumulator elements [0, kTenWidth)
+// Threat block: one input per attacker on its square and victim on its square.
+constexpr int kThreatInputs = 53312;
 
 // Pawn encoder inputs: own pawns, their pawns, and the wing each king is on.
 // Kings enter only as coarse zones, so the encoder's input changes rarely in a
@@ -89,14 +90,17 @@ constexpr std::array<int, 8> kPkTheirZoneOfFile = {0, 0, 0, 1, 1, 2, 2, 2};
 constexpr int kL1 = 16;
 constexpr int kL2In = 2 * kL1;
 constexpr int kL2 = 32;
-constexpr int kOutputBuckets = 8;
+// Output buckets: (side to move has a queen, other side has a queen) x men.
+constexpr int kMenBuckets = 8;
+constexpr int kOutputBuckets = 4 * kMenBuckets;
+constexpr int kMaxExperts = thrawn::NNUE_MAX_EXPERTS;
 constexpr int kL1Chunks = kAcc / 4;  // L1 consumes its input four bytes at a time
 
 // Integer arithmetic (see the spec's "Integer inference" section).
 constexpr int kActOne = 255;          // accumulator / encoder hidden "1.0"
 constexpr int kPkSquareShift = 9;     // encoder SCReLU: h * h >> 9 -> 0..127
 constexpr int kPkOutShift = 5;        // encoder output back to accumulator scale
-constexpr int kPairShift = 9;         // pairwise product -> 0..127
+constexpr int kPairShift = 9;         // pairwise product, rounded to nearest -> 0..127
 constexpr int kL1Clamp = 8128;        // L1 "1.0"
 constexpr int kL1CreluShift = 3;      // -> 0..1016
 constexpr int kL1SquareShift = 16;    // -> 0..1008
@@ -104,6 +108,9 @@ constexpr int kL2ActMax = 1016;       // largest L2 input / L3 input
 constexpr int kL2Shift = 12;
 constexpr int32_t kL2Clamp = kL2ActMax << kL2Shift;
 constexpr int64_t kOutOne = 4161600;  // cp = out * eval_scale / kOutOne
+constexpr int64_t kMixOne = 33826005000;  // the same for a sum of tails weighted by gates on the L1 scale
+constexpr int kDoubtOne = 128;        // tail output 1.0 as an error estimate, in 1/1024 of the win probability
+constexpr int kMaxDoubt = 255;
 constexpr int kMaxEval = 30000;       // well inside the mate-score range
 
 static_assert(kAcc == 2 * kHalf && kHalf % 64 == 0, "pairwise kernels consume 64 lanes per step");
@@ -133,9 +140,9 @@ constexpr uint64_t kPawnRanks = 0x00FFFFFFFFFFFF00ULL;
 // ---------------------------------------------------------------------------
 
 constexpr char kMagic[8] = {'C', 'H', 'I', 'M', 'A', 'E', 'R', 'A'};
-constexpr uint32_t kVersion = 1;
+constexpr uint32_t kVersion = 2;
 constexpr std::size_t kHeaderSize = 64;
-constexpr std::size_t kNameSize = 24;
+constexpr std::size_t kNameSize = 12;
 constexpr const char* kEmbeddedEvalFile = "<embedded>";
 
 struct AlignedDelete {
@@ -147,28 +154,42 @@ AlignedBytes allocate_aligned(std::size_t size) {
     return AlignedBytes(static_cast<unsigned char*>(::operator new[](size, std::align_val_t{kAlign})));
 }
 
+// L1 activations to one output, per output bucket.
+//   l2w[bucket][pair][output * 2 + t]   weight of input 2 * pair + t
+struct Tail {
+    alignas(kAlign) int16_t l2w[kOutputBuckets][kL2In / 2][kL2 * 2];
+    alignas(kAlign) int32_t l2b[kOutputBuckets][kL2];
+    alignas(kAlign) int16_t l3w[kOutputBuckets][kL2];
+    int32_t l3b[kOutputBuckets];
+};
+
 struct Network {
-    // The large tables are used in place, in file order. Every tensor starts
-    // on a 64-byte boundary of the file, and the file is held 64-byte aligned.
-    const int16_t* kps = nullptr;       // [kKpsInputs][kAcc]
+    // The large tables are used in place, in file order. Every one starts on a
+    // 64-byte boundary of the file, and the file is held 64-byte aligned.
+    const int8_t* kps = nullptr;        // [kKpsInputs][kAcc]
     const int16_t* acc_bias = nullptr;  // [kAcc]
-    const int16_t* ten = nullptr;       // [kTenInputs][kTenWidth]
+    const int8_t* threats = nullptr;    // [kThreatInputs][threat_width]
     const int16_t* pk1w = nullptr;      // [kPkInputs][kPkHidden]
     const int16_t* pk1b = nullptr;      // [kPkHidden]
     const int32_t* pk2b = nullptr;      // [kHalf]
+
+    int threat_width = 0;  // accumulator elements [0, threat_width) get threat rows
+    int experts = 1;       // tails that make up the evaluation
+    bool has_doubt = false;
 
     // The small layers are re-laid for the kernels, per output bucket where
     // the layer has buckets:
     //   pk2w[chunk][output * 4 + t]         weight of hidden unit 4 * chunk + t
     //   l1w[bucket][chunk][output * 4 + t]  weight of input 4 * chunk + t
-    //   l2w[bucket][pair][output * 2 + t]   weight of input 2 * pair + t
     alignas(kAlign) int8_t pk2w[kPkChunks][kHalf * 4];
     alignas(kAlign) int8_t l1w[kOutputBuckets][kL1Chunks][kL1 * 4];
     alignas(kAlign) int32_t l1b[kOutputBuckets][kL1];
-    alignas(kAlign) int16_t l2w[kOutputBuckets][kL2In / 2][kL2 * 2];
-    alignas(kAlign) int32_t l2b[kOutputBuckets][kL2];
-    alignas(kAlign) int16_t l3w[kOutputBuckets][kL2];
-    int32_t l3b[kOutputBuckets];
+    Tail tail[kMaxExperts];
+    Tail doubt_tail;
+    // Gates of several tails: [the encoder's perspective is the side to move,
+    // or the other side][tail][hidden unit].
+    int8_t gate_w[2][kMaxExperts][kPkHidden];
+    int32_t gate_b[kMaxExperts];
 
     int32_t eval_scale = 0;
     // Unique per loaded network; cache entries carry it so one built for
@@ -214,8 +235,8 @@ bool parse_network(const unsigned char* data, std::size_t size, Network& net, st
         return false;
     }
 
-    const uint32_t expected[7] = {kVersion, kAcc, kKingBuckets, kPkHidden, kL1, kL2, kOutputBuckets};
-    static const char* const field[7] = {"version", "accumulator", "king buckets", "encoder hidden",
+    const uint32_t expected[7] = {kVersion, kAcc, kKpsBuckets, kPkHidden, kL1, kL2, kOutputBuckets};
+    static const char* const field[7] = {"version", "accumulator", "piece-square buckets", "encoder hidden",
                                          "l1", "l2", "output buckets"};
     for (int i = 0; i < 7; ++i) {
         const uint32_t found = read_u32(data + 8 + 4 * i);
@@ -226,11 +247,23 @@ bool parse_network(const unsigned char* data, std::size_t size, Network& net, st
         }
     }
     net.eval_scale = static_cast<int32_t>(read_u32(data + 36));
-    if (net.eval_scale <= 0 || net.eval_scale > 100000) {
+    if (net.eval_scale <= 0 || net.eval_scale > 8192) {
         error = "invalid eval scale " + std::to_string(net.eval_scale);
         return false;
     }
-    const char* name = reinterpret_cast<const char*>(data + 40);
+    const uint32_t threat_width = read_u32(data + 40);
+    const uint32_t experts = read_u32(data + 44);
+    const uint32_t doubt_hidden = read_u32(data + 48);
+    if ((threat_width != kHalf && threat_width != kAcc) || experts < 1 || experts > kMaxExperts ||
+        (doubt_hidden != 0 && doubt_hidden != kL2)) {
+        error = "unsupported variant: threat width " + std::to_string(threat_width) + ", tails " +
+                std::to_string(experts) + ", error estimate " + std::to_string(doubt_hidden);
+        return false;
+    }
+    net.threat_width = static_cast<int>(threat_width);
+    net.experts = static_cast<int>(experts);
+    net.has_doubt = doubt_hidden != 0;
+    const char* name = reinterpret_cast<const char*>(data + 52);
     net.name.assign(name, strnlen(name, kNameSize));
 
     std::size_t at = kHeaderSize;
@@ -242,22 +275,45 @@ bool parse_network(const unsigned char* data, std::size_t size, Network& net, st
         at += bytes;
         return p;
     };
+    auto take_i8 = [&](std::size_t n) { return reinterpret_cast<const int8_t*>(take(n)); };
     auto take_i16 = [&](std::size_t n) { return reinterpret_cast<const int16_t*>(take(n * sizeof(int16_t))); };
     auto take_i32 = [&](std::size_t n) { return reinterpret_cast<const int32_t*>(take(n * sizeof(int32_t))); };
 
-    net.kps = take_i16(static_cast<std::size_t>(kKpsInputs) * kAcc);
+    net.kps = take_i8(static_cast<std::size_t>(kKpsInputs) * kAcc);
     net.acc_bias = take_i16(kAcc);
-    net.ten = take_i16(static_cast<std::size_t>(kTenInputs) * kTenWidth);
+    net.threats = take_i8(static_cast<std::size_t>(kThreatInputs) * threat_width);
     net.pk1w = take_i16(kPkInputs * kPkHidden);
     net.pk1b = take_i16(kPkHidden);
-    const int8_t* pk2w = reinterpret_cast<const int8_t*>(take(kPkHidden * kHalf));           // [hidden][output]
+    const int8_t* pk2w = take_i8(kPkHidden * kHalf);            // [hidden][output]
     net.pk2b = take_i32(kHalf);
-    const int8_t* l1w = reinterpret_cast<const int8_t*>(take(kAcc * kOutputBuckets * kL1));  // [input][bucket][output]
+    const int8_t* l1w = take_i8(kAcc * kOutputBuckets * kL1);   // [input][bucket][output]
     const int32_t* l1b = take_i32(kOutputBuckets * kL1);
-    const int16_t* l2w = take_i16(kL2In * kOutputBuckets * kL2);                             // [input][bucket][output]
-    const int32_t* l2b = take_i32(kOutputBuckets * kL2);
-    const int16_t* l3w = take_i16(kL2 * kOutputBuckets);                                     // [input][bucket]
-    const int32_t* l3b = take_i32(kOutputBuckets);
+    struct TailTables {
+        const int16_t* l2w;  // [input][bucket][output]
+        const int32_t* l2b;
+        const int16_t* l3w;  // [input][bucket]
+        const int32_t* l3b;
+    };
+    auto take_tail = [&] {
+        TailTables t;
+        t.l2w = take_i16(kL2In * kOutputBuckets * kL2);
+        t.l2b = take_i32(kOutputBuckets * kL2);
+        t.l3w = take_i16(kL2 * kOutputBuckets);
+        t.l3b = take_i32(kOutputBuckets);
+        return t;
+    };
+    TailTables tails[kMaxExperts + 1];
+    for (int e = 0; e < net.experts; ++e)
+        tails[e] = take_tail();
+    const int8_t* gate_w[2] = {nullptr, nullptr};               // [hidden][tail]
+    const int32_t* gate_b = nullptr;
+    if (net.experts > 1) {
+        gate_w[0] = take_i8(kPkHidden * experts);
+        gate_w[1] = take_i8(kPkHidden * experts);
+        gate_b = take_i32(experts);
+    }
+    if (net.has_doubt)
+        tails[kMaxExperts] = take_tail();
     if (truncated) {
         error = "file too short: need " + std::to_string(at) + " bytes, have " + std::to_string(size);
         return false;
@@ -270,14 +326,30 @@ bool parse_network(const unsigned char* data, std::size_t size, Network& net, st
         for (int i = 0; i < kAcc; ++i)
             for (int o = 0; o < kL1; ++o)
                 net.l1w[b][i / 4][o * 4 + i % 4] = l1w[(i * kOutputBuckets + b) * kL1 + o];
-        for (int i = 0; i < kL2In; ++i)
-            for (int o = 0; o < kL2; ++o)
-                net.l2w[b][i / 2][o * 2 + i % 2] = l2w[(i * kOutputBuckets + b) * kL2 + o];
-        for (int o = 0; o < kL2; ++o)
-            net.l3w[b][o] = l3w[o * kOutputBuckets + b];
         std::memcpy(net.l1b[b], l1b + b * kL1, sizeof(net.l1b[b]));
-        std::memcpy(net.l2b[b], l2b + b * kL2, sizeof(net.l2b[b]));
-        net.l3b[b] = l3b[b];
+    }
+    auto lay_tail = [](const TailTables& from, Tail& to) {
+        for (int b = 0; b < kOutputBuckets; ++b) {
+            for (int i = 0; i < kL2In; ++i)
+                for (int o = 0; o < kL2; ++o)
+                    to.l2w[b][i / 2][o * 2 + i % 2] = from.l2w[(i * kOutputBuckets + b) * kL2 + o];
+            for (int o = 0; o < kL2; ++o)
+                to.l3w[b][o] = from.l3w[o * kOutputBuckets + b];
+            std::memcpy(to.l2b[b], from.l2b + b * kL2, sizeof(to.l2b[b]));
+            to.l3b[b] = from.l3b[b];
+        }
+    };
+    for (int e = 0; e < net.experts; ++e)
+        lay_tail(tails[e], net.tail[e]);
+    if (net.has_doubt)
+        lay_tail(tails[kMaxExperts], net.doubt_tail);
+    if (net.experts > 1) {
+        for (int e = 0; e < net.experts; ++e) {
+            net.gate_b[e] = gate_b[e];
+            for (int side = 0; side < 2; ++side)
+                for (int j = 0; j < kPkHidden; ++j)
+                    net.gate_w[side][e][j] = gate_w[side][j * net.experts + e];
+        }
     }
 
     // The inference code accumulates in int32 without overflow checks. Reject
@@ -305,23 +377,31 @@ bool parse_network(const unsigned char* data, std::size_t size, Network& net, st
                 return false;
             }
         }
-        int64_t l3_sum = 0;
-        for (int o = 0; o < kL2; ++o) {
-            int64_t sum = 0;
-            for (int p = 0; p < kL2In / 2; ++p)
-                sum += magnitude(net.l2w[b][p][o * 2]) + magnitude(net.l2w[b][p][o * 2 + 1]);
-            if (magnitude(net.l2b[b][o]) + kL2ActMax * sum > kLimit) {
-                error = "l2 weights can overflow int32";
+    }
+    auto tail_fits = [&](const Tail& tail) {
+        for (int b = 0; b < kOutputBuckets; ++b) {
+            int64_t l3_sum = 0;
+            for (int o = 0; o < kL2; ++o) {
+                int64_t sum = 0;
+                for (int p = 0; p < kL2In / 2; ++p)
+                    sum += magnitude(tail.l2w[b][p][o * 2]) + magnitude(tail.l2w[b][p][o * 2 + 1]);
+                if (magnitude(tail.l2b[b][o]) + kL2ActMax * sum > kLimit) {
+                    error = "l2 weights can overflow int32";
+                    return false;
+                }
+                l3_sum += magnitude(tail.l3w[b][o]);
+            }
+            if (magnitude(tail.l3b[b]) + kL2ActMax * l3_sum > kLimit) {
+                error = "l3 weights can overflow int32";
                 return false;
             }
-            l3_sum += magnitude(net.l3w[b][o]);
         }
-        if (magnitude(net.l3b[b]) + kL2ActMax * l3_sum > kLimit) {
-            error = "l3 weights can overflow int32";
+        return true;
+    };
+    for (int e = 0; e < net.experts; ++e)
+        if (!tail_fits(net.tail[e]))
             return false;
-        }
-    }
-    return true;
+    return !net.has_doubt || tail_fits(net.doubt_tail);
 }
 
 std::unique_ptr<Network> load_network_from_file(const std::string& path, std::string& error) {
@@ -427,19 +507,22 @@ inline uint64_t colour_pieces(const NnueFeatures& f, int colour) {
 // comes first, mirrored horizontally so its own king stands on files e..h.
 struct View {
     int orient;    // XOR taking an engine square (a8 = 0) to the oriented square (own a1 = 0)
-    int bucket;    // king bucket of the piece-square block
+    int bucket;    // bucket of the piece-square block
     int key;       // bucket * 2 + mirrored: the refresh-cache slot
     int own_zone;  // pawn encoder: 0 with the (mirrored) own king on files e-f, 1 on g-h
     bool mirrored;
 };
 
-inline View make_view(int perspective, int king) {
+inline View make_view(int perspective, const std::array<uint64_t, 12>& pieces) {
+    const int king = lsb(pieces[perspective == white ? K : k]);
+    const bool their_queen = pieces[perspective == white ? q : Q] != 0;
     View view;
     view.mirrored = (king & 7) < 4;
     view.orient = (perspective == white ? 56 : 0) ^ (view.mirrored ? 7 : 0);
     const int oriented = king ^ view.orient;
     // Oriented king square folded onto files e..h: rank * 4 + file - 4.
-    view.bucket = kKingBucket[static_cast<std::size_t>((oriented >> 3) * 4 + (oriented & 7) - 4)];
+    view.bucket = kKingBucket[static_cast<std::size_t>((oriented >> 3) * 4 + (oriented & 7) - 4)] +
+                  (their_queen ? kKingBuckets : 0);
     view.key = view.bucket * 2 + (view.mirrored ? 1 : 0);
     view.own_zone = ((oriented & 7) - 4) / 2;
     return view;
@@ -449,101 +532,188 @@ inline int their_zone(const View& view, int their_king) {
     return kPkTheirZoneOfFile[static_cast<std::size_t>((their_king ^ view.orient) & 7)];
 }
 
-// Squares attacked by one colour, split by attacker class. Sliders stop at the
-// first piece of either colour; there is no x-ray.
-struct AttackSet {
-    uint64_t pawn = 0;
-    uint64_t minor = 0;
-    uint64_t rook = 0;
-    uint64_t all = 0;
-};
-
-AttackSet attack_set(const thrawn::Position* pos, const NnueFeatures& f, int colour, uint64_t occ) {
-    const int o = colour == white ? 0 : 6;
-    AttackSet set;
-
-    const uint64_t pawns = f.pieces[P + o];
-    set.pawn = colour == white ? ((pawns & ~kFileA) >> 9) | ((pawns & ~kFileH) >> 7)
-                               : ((pawns & ~kFileA) << 7) | ((pawns & ~kFileH) << 9);
-    for (uint64_t bb = f.pieces[N + o]; bb; bb &= bb - 1)
-        set.minor |= pos->knight_attacks[lsb(bb)];
-    for (uint64_t bb = f.pieces[B + o]; bb; bb &= bb - 1)
-        set.minor |= get_bishop_attacks(pos, lsb(bb), occ);
-    for (uint64_t bb = f.pieces[R + o]; bb; bb &= bb - 1)
-        set.rook |= get_rook_attacks(pos, lsb(bb), occ);
-
-    uint64_t rest = pos->king_attacks[lsb(f.pieces[K + o])];
-    for (uint64_t bb = f.pieces[Q + o]; bb; bb &= bb - 1)
-        rest |= get_queen_attacks(pos, lsb(bb), occ);
-
-    set.all = set.pawn | set.minor | set.rook | rest;
-    return set;
-}
-
-// Pieces of `colour` that are the only piece between their own king and an
-// enemy slider aimed at it.
-uint64_t pinned_pieces(const thrawn::Position* pos, const NnueFeatures& f, int colour, uint64_t own, uint64_t occ) {
-    const int o = colour == white ? 0 : 6;
-    const int t = 6 - o;
-    const int king = lsb(f.pieces[K + o]);
-
-    uint64_t snipers = (get_rook_attacks(pos, king, 0) & (f.pieces[R + t] | f.pieces[Q + t])) |
-                       (get_bishop_attacks(pos, king, 0) & (f.pieces[B + t] | f.pieces[Q + t]));
-    uint64_t result = 0;
-    for (; snipers; snipers &= snipers - 1) {
-        const uint64_t between = pos->between_bb[king][lsb(snipers)] & occ;
-        if (between != 0 && (between & (between - 1)) == 0)
-            result |= between & own;
-    }
-    return result;
-}
-
-// Piece placement plus the three tension planes, each over both colours'
-// non-king pieces:
-//   lesser   attacked by an enemy piece of a cheaper class (pawn < minor < rook < queen)
-//   hanging  attacked by any enemy piece, defended by none, and not `lesser`
-//   pinned   absolutely pinned to its own king
-// Requires both kings on the board.
-NnueFeatures compute_features(const thrawn::Position* pos) {
-    NnueFeatures f;
+// Piece placement and, for every piece, which others it attacks or defends;
+// sliders stop at the first piece. Kings are neither attackers nor victims. A
+// pair whose attack is mutual is kept in one direction only:
+//   - a pawn and the bishop or queen diagonally in front of it: the slider's;
+//   - a queen and the bishop or rook on a shared line: the queen's;
+//   - two pieces of one type: white's, or for one colour the one from the lower
+//     square to the higher.
+// Pawns attacking pawns are the pawn encoder's business.
+void compute_features(const thrawn::Position* pos, NnueFeatures& f) {
     f.pieces = pos->piece_bitboards;
     f.board = pos->mailbox;
-    f.tension = {0, 0, 0};
+    f.targets.fill(0);
 
-    const uint64_t side[2] = {colour_pieces(f, white), colour_pieces(f, black)};
-    const uint64_t occ = side[white] | side[black];
-    const AttackSet attacks[2] = {attack_set(pos, f, white, occ), attack_set(pos, f, black, occ)};
+    const uint64_t pawns = f.pieces[P] | f.pieces[p];
+    const uint64_t knights = f.pieces[N] | f.pieces[n];
+    const uint64_t bishops = f.pieces[B] | f.pieces[b];
+    const uint64_t rooks = f.pieces[R] | f.pieces[r];
+    const uint64_t queens = f.pieces[Q] | f.pieces[q];
+    const uint64_t occ = pawns | knights | bishops | rooks | queens | f.pieces[K] | f.pieces[k];
 
-    for (int colour = white; colour <= black; ++colour) {
-        const int o = colour == white ? 0 : 6;
-        const AttackSet& enemy = attacks[colour ^ 1];
-        const uint64_t minors = f.pieces[N + o] | f.pieces[B + o];
-        const uint64_t rooks = f.pieces[R + o];
-        const uint64_t queens = f.pieces[Q + o];
-
-        const uint64_t lesser = ((minors | rooks | queens) & enemy.pawn) |
-                                ((rooks | queens) & enemy.minor) |
-                                (queens & enemy.rook);
-        const uint64_t non_king = side[colour] & ~f.pieces[K + o];
-
-        f.tension[kTenLesser] |= lesser;
-        f.tension[kTenHanging] |= non_king & enemy.all & ~attacks[colour].all & ~lesser;
-        f.tension[kTenPinned] |= pinned_pieces(pos, f, colour, side[colour], occ);
+    // Few pawns attack a knight or a rook: find those from the victims' side.
+    const uint64_t pawn_victims = knights | rooks;
+    const uint64_t left = pawn_victims & ~kFileA;
+    const uint64_t right = pawn_victims & ~kFileH;
+    for (uint64_t bb = f.pieces[P] & ((left << 7) | (right << 9)); bb; bb &= bb - 1) {
+        const int square = lsb(bb);
+        f.targets[static_cast<std::size_t>(square)] = thrawn::Position::pawn_attacks[white][square] & pawn_victims;
     }
-    return f;
+    for (uint64_t bb = f.pieces[p] & ((left >> 9) | (right >> 7)); bb; bb &= bb - 1) {
+        const int square = lsb(bb);
+        f.targets[static_cast<std::size_t>(square)] = thrawn::Position::pawn_attacks[black][square] & pawn_victims;
+    }
+
+    // `others`: victims of other types; `type`: this type, white's first.
+    auto record = [&](int type, uint64_t others, auto&& attacks) {
+        const uint64_t white_ones = f.pieces[type];
+        const uint64_t black_ones = f.pieces[type + 6];
+        for (uint64_t bb = white_ones; bb; bb &= bb - 1) {
+            const int square = lsb(bb);
+            const uint64_t higher = ~1ULL << square;
+            f.targets[static_cast<std::size_t>(square)] = attacks(square) & (others | black_ones | (white_ones & higher));
+        }
+        for (uint64_t bb = black_ones; bb; bb &= bb - 1) {
+            const int square = lsb(bb);
+            const uint64_t higher = ~1ULL << square;
+            f.targets[static_cast<std::size_t>(square)] = attacks(square) & (others | (black_ones & higher));
+        }
+    };
+    record(N, pawns | bishops | rooks | queens, [&](int square) { return pos->knight_attacks[square]; });
+    record(B, pawns | knights | rooks, [&](int square) { return get_bishop_attacks(pos, square, occ); });
+    record(R, pawns | knights | bishops, [&](int square) { return get_rook_attacks(pos, square, occ); });
+    record(Q, pawns | knights | bishops | rooks, [&](int square) { return get_queen_attacks(pos, square, occ); });
 }
 
-inline int output_bucket(const NnueFeatures& f) {
+// ---------------------------------------------------------------------------
+// Numbering of the threat inputs
+// ---------------------------------------------------------------------------
+
+// The pairs of squares one kind of piece attacks on an empty board are
+// numbered by the attacker's square and then the victim's; `base` places those
+// of each attacker and victim, as one perspective sees them, in the block.
+struct ThreatTable {
+    enum Kind { OwnPawn, TheirPawn, Knight, Bishop, Rook, Queen, KnightUp, BishopUp, RookUp, QueenUp, KindCount };
+
+    struct Rule {
+        int32_t base = -1;
+        uint8_t kind = 0;
+        uint8_t swap = 0;  // the victim is the one the input counts as the attacker
+        uint8_t sort = 0;  // the lower square comes first
+    };
+
+    Rule rule[2][12][12];  // [perspective][attacker][victim]
+    uint64_t attacks[KindCount][64];
+    uint16_t first[KindCount][64];
+
+    int index(int perspective, int orient, int attacker, int from, int victim, int to) const {
+        const Rule& r = rule[perspective][attacker][victim];
+        const int a = from ^ orient;
+        const int b = to ^ orient;
+        const int exchange = -static_cast<int>(r.swap | (r.sort & static_cast<int>(a > b)));
+        const int low = a ^ ((a ^ b) & exchange);
+        const int high = a ^ b ^ low;
+        return r.base + first[r.kind][low] + count_bits(attacks[r.kind][low] & ((1ULL << high) - 1));
+    }
+
+    ThreatTable();
+};
+
+ThreatTable::ThreatTable() {
+    // Oriented squares: a1 = 0, own pieces move up.
+    auto reach = [](int square, const int (*steps)[2], int count, int limit) {
+        uint64_t result = 0;
+        for (int i = 0; i < count; ++i) {
+            int file = square & 7;
+            int rank = square >> 3;
+            for (int n = 0; n < limit; ++n) {
+                file += steps[i][0];
+                rank += steps[i][1];
+                if (file < 0 || file > 7 || rank < 0 || rank > 7)
+                    break;
+                result |= 1ULL << (rank * 8 + file);
+            }
+        }
+        return result;
+    };
+    static constexpr int kKnightSteps[8][2] = {{1, 2}, {2, 1}, {2, -1}, {1, -2}, {-1, -2}, {-2, -1}, {-2, 1}, {-1, 2}};
+    static constexpr int kDiagonals[4][2] = {{1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
+    static constexpr int kLines[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+    static constexpr int kUpward[2][2] = {{-1, 1}, {1, 1}};
+    static constexpr int kDownward[2][2] = {{-1, -1}, {1, -1}};
+
+    int count[KindCount];
+    for (int kind = 0; kind < KindCount; ++kind) {
+        count[kind] = 0;
+        for (int square = 0; square < 64; ++square) {
+            const bool pawn_rank = square >= 8 && square < 56;
+            uint64_t bb = 0;
+            switch (kind) {
+            case OwnPawn: bb = pawn_rank ? reach(square, kUpward, 2, 1) : 0; break;
+            case TheirPawn: bb = pawn_rank ? reach(square, kDownward, 2, 1) : 0; break;
+            case Knight: case KnightUp: bb = reach(square, kKnightSteps, 8, 1); break;
+            case Bishop: case BishopUp: bb = reach(square, kDiagonals, 4, 7); break;
+            case Rook: case RookUp: bb = reach(square, kLines, 4, 7); break;
+            default: bb = reach(square, kDiagonals, 4, 7) | reach(square, kLines, 4, 7); break;
+            }
+            if (kind >= KnightUp)
+                bb &= ~1ULL << square;
+            attacks[kind][square] = bb;
+            first[kind][square] = static_cast<uint16_t>(count[kind]);
+            count[kind] += count_bits(bb);
+        }
+    }
+
+    auto recorded = [](int attacker, int victim) {
+        if (attacker == P)
+            return victim == N || victim == R;
+        return !((attacker == B || attacker == R) && victim == Q);
+    };
+    int next = 0;
+    for (int side = 0; side < 2; ++side)
+        for (int attacker = P; attacker <= Q; ++attacker)
+            for (int victim_side = 0; victim_side < 2; ++victim_side)
+                for (int victim = P; victim <= Q; ++victim) {
+                    // Two pieces of one type and opposite colours: the own one attacks.
+                    if (!recorded(attacker, victim) || (attacker == victim && side == 1 && victim_side == 0))
+                        continue;
+                    Rule r;
+                    r.base = next;
+                    r.sort = attacker == victim && side == victim_side;
+                    r.kind = static_cast<uint8_t>(attacker == P ? OwnPawn + side : Knight + (attacker - N) + (r.sort ? KnightUp - Knight : 0));
+                    next += count[r.kind];
+                    for (int perspective = 0; perspective < 2; ++perspective) {
+                        const int a = attacker + 6 * (side ^ perspective);
+                        const int v = victim + 6 * (victim_side ^ perspective);
+                        rule[perspective][a][v] = r;
+                        if (attacker == victim && side != victim_side) {
+                            r.swap = 1;
+                            rule[perspective][v][a] = r;
+                            r.swap = 0;
+                        }
+                    }
+                }
+    if (next != kThreatInputs)
+        std::abort();
+}
+
+const ThreatTable kThreats;
+
+// Output bucket of a position with `side_to_move` to play.
+inline int output_bucket(const NnueFeatures& f, int side_to_move) {
     const int men = count_bits(colour_pieces(f, white) | colour_pieces(f, black));
-    return std::clamp((men - 2) / 4, 0, kOutputBuckets - 1);
+    const int own_queen = f.pieces[side_to_move == white ? Q : q] != 0;
+    const int their_queen = f.pieces[side_to_move == white ? q : Q] != 0;
+    return (own_queen * 2 + their_queen) * kMenBuckets + std::clamp((men - 2) / 4, 0, kMenBuckets - 1);
 }
 
-// Calls kps/ten/pk once per active input of `perspective`, with the input's
+// Calls kps/threat/pk once per active input of `perspective`, with the input's
 // index inside its block. This is the definition of the feature set; the
 // incremental path below reaches the same rows by diffing instead.
-template <typename Kps, typename Ten, typename Pk>
-void for_each_feature(const NnueFeatures& f, int perspective, Kps&& kps, Ten&& ten, Pk&& pk) {
-    const View view = make_view(perspective, king_square(f, perspective));
+template <typename Kps, typename Threat, typename Pk>
+void for_each_feature(const NnueFeatures& f, int perspective, Kps&& kps, Threat&& threat, Pk&& pk) {
+    const View view = make_view(perspective, f.pieces);
 
     for (int piece = P; piece <= k; ++piece) {
         const int rel = (piece / 6) != perspective;
@@ -551,12 +721,12 @@ void for_each_feature(const NnueFeatures& f, int perspective, Kps&& kps, Ten&& t
         const int plane = view.bucket * kKpsPlane + (rel * 6 + type) * 64;
         for (uint64_t bb = f.pieces[piece]; bb; bb &= bb - 1)
             kps(plane + (lsb(bb) ^ view.orient));
-        if (type == K)
-            continue;
-        for (int flag = 0; flag < kTenFlags; ++flag) {
-            const int ten_plane = flag * kTenPlane + (rel * 5 + type) * 64;
-            for (uint64_t bb = f.pieces[piece] & f.tension[flag]; bb; bb &= bb - 1)
-                ten(ten_plane + (lsb(bb) ^ view.orient));
+    }
+    for (int from = 0; from < 64; ++from) {
+        for (uint64_t bb = f.targets[static_cast<std::size_t>(from)]; bb; bb &= bb - 1) {
+            const int to = lsb(bb);
+            threat(kThreats.index(perspective, view.orient, f.board[static_cast<std::size_t>(from)], from,
+                                  f.board[static_cast<std::size_t>(to)], to));
         }
     }
 
@@ -571,92 +741,102 @@ void for_each_feature(const NnueFeatures& f, int perspective, Kps&& kps, Ten&& t
 }
 
 // ---------------------------------------------------------------------------
-// Accumulator kernel: dst = src + added rows - removed rows, int16, wrapping
+// Accumulator kernel: dst = src + added rows - removed rows. Rows are int8,
+// the accumulator int16, wrapping.
 // ---------------------------------------------------------------------------
 
 template <int Capacity>
 struct RowList {
-    const int16_t* rows[Capacity + 1];  // one spare slot: push_if always writes
+    const int8_t* rows[Capacity + 1];  // one spare slot: push_if always writes
     int count = 0;
+    void push(const int8_t* row) { rows[count++] = row; }
     // Branch-free conditional append: which rows change is data the branch
     // predictor cannot learn.
-    void push_if(const int16_t* row, bool wanted) {
+    void push_if(const int8_t* row, bool wanted) {
         rows[count] = row;
         count += wanted;
     }
 };
 
 // Rows to add and remove. One piece per square bounds the piece-square lists
-// at 64 rows and the tension lists at 3 * 64.
+// at 64 rows; 30 pieces that each see at most 8 others bound the threat lists.
 struct Changes {
     RowList<64> kps_add, kps_sub;
-    RowList<kTenFlags * 64> ten_add, ten_sub;
+    RowList<256> threat_add, threat_sub;
 
-    // In units of half an accumulator pass: a tension row is half as wide.
-    int cost() const { return 2 * (kps_add.count + kps_sub.count) + ten_add.count + ten_sub.count; }
-    void clear() { kps_add.count = kps_sub.count = ten_add.count = ten_sub.count = 0; }
+    // In units of half an accumulator pass.
+    int cost(int threat_cost) const {
+        return 2 * (kps_add.count + kps_sub.count) + threat_cost * (threat_add.count + threat_sub.count);
+    }
+    void clear() { kps_add.count = kps_sub.count = threat_add.count = threat_sub.count = 0; }
 };
 
 // kTileRegs: registers per accumulator tile.
 #if defined(USE_AVX512)
 using Vec = __m512i;
 constexpr int kVecLanes = 32;
-constexpr int kTileRegs = 12;
+constexpr int kTileRegs = 16;
 inline Vec vec_load(const int16_t* p) { return _mm512_loadu_si512(p); }
 inline void vec_store(int16_t* p, Vec v) { _mm512_storeu_si512(p, v); }
-inline Vec vec_add(Vec a, Vec b) { return _mm512_add_epi16(a, b); }
-inline Vec vec_sub(Vec a, Vec b) { return _mm512_sub_epi16(a, b); }
+inline Vec vec_widen(const int8_t* p) {
+    return _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(p)));
+}
+inline Vec vec_add_row(Vec a, const int8_t* p) { return _mm512_add_epi16(a, vec_widen(p)); }
+inline Vec vec_sub_row(Vec a, const int8_t* p) { return _mm512_sub_epi16(a, vec_widen(p)); }
 #elif defined(USE_AVX2)
 using Vec = __m256i;
 constexpr int kVecLanes = 16;
-constexpr int kTileRegs = 12;
+constexpr int kTileRegs = 8;
 inline Vec vec_load(const int16_t* p) { return _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p)); }
 inline void vec_store(int16_t* p, Vec v) { _mm256_storeu_si256(reinterpret_cast<__m256i*>(p), v); }
-inline Vec vec_add(Vec a, Vec b) { return _mm256_add_epi16(a, b); }
-inline Vec vec_sub(Vec a, Vec b) { return _mm256_sub_epi16(a, b); }
+inline Vec vec_widen(const int8_t* p) {
+    return _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p)));
+}
+inline Vec vec_add_row(Vec a, const int8_t* p) { return _mm256_add_epi16(a, vec_widen(p)); }
+inline Vec vec_sub_row(Vec a, const int8_t* p) { return _mm256_sub_epi16(a, vec_widen(p)); }
 #elif defined(USE_NEON)
 using Vec = int16x8_t;
 constexpr int kVecLanes = 8;
-constexpr int kTileRegs = 24;
+constexpr int kTileRegs = 16;
 inline Vec vec_load(const int16_t* p) { return vld1q_s16(p); }
 inline void vec_store(int16_t* p, Vec v) { vst1q_s16(p, v); }
-inline Vec vec_add(Vec a, Vec b) { return vaddq_s16(a, b); }
-inline Vec vec_sub(Vec a, Vec b) { return vsubq_s16(a, b); }
+inline Vec vec_add_row(Vec a, const int8_t* p) { return vaddw_s8(a, vld1_s8(p)); }
+inline Vec vec_sub_row(Vec a, const int8_t* p) { return vsubw_s8(a, vld1_s8(p)); }
 #endif
 
-void apply_changes(const int16_t* src, int16_t* dst, const Changes& changes) {
+void apply_changes(const int16_t* src, int16_t* dst, const Changes& changes, int threat_width) {
 #if defined(CHIMAERA_SIMD)
     // One tile of the accumulator lives in registers while every row is
     // applied to it, so each accumulator element is loaded and stored once
-    // however many rows change. Tiles divide the tension width, so a tile is
-    // either entirely inside the tension rows or entirely outside them.
+    // however many rows change. Tiles divide both widths a threat row can
+    // have, so a tile is either entirely inside those rows or entirely outside.
     constexpr int kTile = kVecLanes * kTileRegs;
-    static_assert(kAcc % kTile == 0 && kTenWidth % kTile == 0, "tiles must divide both row widths");
+    static_assert(kAcc % kTile == 0 && kHalf % kTile == 0, "tiles must divide both row widths");
 
     for (int offset = 0; offset < kAcc; offset += kTile) {
         Vec reg[kTileRegs];
         for (int r = 0; r < kTileRegs; ++r)
             reg[r] = vec_load(src + offset + r * kVecLanes);
 
-        auto add_rows = [&](const int16_t* const* rows, int count) {
+        auto add_rows = [&](const int8_t* const* rows, int count) {
             for (int i = 0; i < count; ++i) {
-                const int16_t* row = rows[i] + offset;
+                const int8_t* row = rows[i] + offset;
                 for (int r = 0; r < kTileRegs; ++r)
-                    reg[r] = vec_add(reg[r], vec_load(row + r * kVecLanes));
+                    reg[r] = vec_add_row(reg[r], row + r * kVecLanes);
             }
         };
-        auto sub_rows = [&](const int16_t* const* rows, int count) {
+        auto sub_rows = [&](const int8_t* const* rows, int count) {
             for (int i = 0; i < count; ++i) {
-                const int16_t* row = rows[i] + offset;
+                const int8_t* row = rows[i] + offset;
                 for (int r = 0; r < kTileRegs; ++r)
-                    reg[r] = vec_sub(reg[r], vec_load(row + r * kVecLanes));
+                    reg[r] = vec_sub_row(reg[r], row + r * kVecLanes);
             }
         };
         add_rows(changes.kps_add.rows, changes.kps_add.count);
         sub_rows(changes.kps_sub.rows, changes.kps_sub.count);
-        if (offset < kTenWidth) {
-            add_rows(changes.ten_add.rows, changes.ten_add.count);
-            sub_rows(changes.ten_sub.rows, changes.ten_sub.count);
+        if (offset < threat_width) {
+            add_rows(changes.threat_add.rows, changes.threat_add.count);
+            sub_rows(changes.threat_sub.rows, changes.threat_sub.count);
         }
 
         for (int r = 0; r < kTileRegs; ++r)
@@ -665,15 +845,15 @@ void apply_changes(const int16_t* src, int16_t* dst, const Changes& changes) {
 #else
     if (dst != src)
         std::memcpy(dst, src, kAcc * sizeof(int16_t));
-    auto apply = [&](const int16_t* const* rows, int count, int width, int sign) {
+    auto apply = [&](const int8_t* const* rows, int count, int width, int sign) {
         for (int i = 0; i < count; ++i)
             for (int j = 0; j < width; ++j)
                 dst[j] = static_cast<int16_t>(dst[j] + sign * rows[i][j]);
     };
     apply(changes.kps_add.rows, changes.kps_add.count, kAcc, 1);
     apply(changes.kps_sub.rows, changes.kps_sub.count, kAcc, -1);
-    apply(changes.ten_add.rows, changes.ten_add.count, kTenWidth, 1);
-    apply(changes.ten_sub.rows, changes.ten_sub.count, kTenWidth, -1);
+    apply(changes.threat_add.rows, changes.threat_add.count, threat_width, 1);
+    apply(changes.threat_sub.rows, changes.threat_sub.count, threat_width, -1);
 #endif
 }
 
@@ -691,42 +871,90 @@ constexpr NnueFeatures make_no_features() {
 // The empty board: what the bias alone is the accumulator of.
 constexpr NnueFeatures kNoFeatures = make_no_features();
 
-// Row offset of each piece inside one king bucket of the piece-square block
-// and inside one flag of the tension block, by perspective. Index 15 is the
-// empty square (-1 & 15); it and the kings' tension entries are never used
-// for a row that is kept.
+// Row offset of each piece inside one bucket of the piece-square block, by
+// perspective. Index 15 is the empty square (-1 & 15), never used for a row
+// that is kept.
 struct PlaneTable {
     int kps[2][16];
-    int ten[2][16];
 };
 
 constexpr PlaneTable make_plane_table() {
     PlaneTable table{};
-    for (int perspective = 0; perspective < 2; ++perspective) {
-        for (int piece = 0; piece < 12; ++piece) {
-            const int rel = (piece / 6) != perspective;
-            const int type = piece % 6;
-            table.kps[perspective][piece] = (rel * 6 + type) * 64;
-            table.ten[perspective][piece] = type == 5 ? 0 : (rel * 5 + type) * 64;
-        }
-    }
+    for (int perspective = 0; perspective < 2; ++perspective)
+        for (int piece = 0; piece < 12; ++piece)
+            table.kps[perspective][piece] = (((piece / 6) != perspective) * 6 + piece % 6) * 64;
     return table;
 }
 
 constexpr PlaneTable kPlane = make_plane_table();
 
-// Rows that turn an accumulator for `from` into one for `to`, both seen
-// through `view`. The two positions need not be related by a move: any pair
-// sharing a king bucket and mirror can be bridged.
-void collect_changes(const Network& net, const View& view, int perspective,
-                     const NnueFeatures& from, const NnueFeatures& to, Changes& changes) {
+// What differs between two positions, whoever looks at them. The two need not
+// be related by a move: any pair sharing a king bucket and mirror can be
+// bridged.
+struct Difference {
+    const NnueFeatures* from = nullptr;
+    const NnueFeatures* to = nullptr;
     uint64_t moved = 0;  // squares whose occupant differs
-    for (int piece = P; piece <= k; ++piece)
-        moved |= from.pieces[piece] ^ to.pieces[piece];
+    // Attackers' squares with a threat that went or came, and which.
+    uint64_t changed = 0;
+    alignas(kAlign) uint64_t gone[64];
+    alignas(kAlign) uint64_t come[64];
+};
 
-    const int16_t* kps = net.kps + static_cast<std::size_t>(view.bucket * kKpsPlane) * kAcc;
+void find_difference(const NnueFeatures& from, const NnueFeatures& to, Difference& d) {
+    d.from = &from;
+    d.to = &to;
+    uint64_t moved = 0;
+    uint64_t occupied = 0;
+    for (int piece = P; piece <= k; ++piece) {
+        moved |= from.pieces[piece] ^ to.pieces[piece];
+        occupied |= from.pieces[piece] | to.pieces[piece];
+    }
+    d.moved = moved;
+
+    // A threat survives only if attacker, victim and the attack are all still
+    // there; the pieces at both ends are when neither square has `moved`.
+    uint64_t changed = 0;
+#if defined(USE_AVX512)
+    (void)occupied;
+    const __m512i moved_victims = _mm512_set1_epi64(static_cast<long long>(moved));
+    for (int i = 0; i < 64; i += 8) {
+        const __m512i before = _mm512_load_si512(from.targets.data() + i);
+        const __m512i after = _mm512_load_si512(to.targets.data() + i);
+        const __m512i unsafe = _mm512_mask_set1_epi64(moved_victims, static_cast<__mmask8>(moved >> i), -1);
+        // gone = before & (~after | unsafe), come = after & (~before | unsafe)
+        const __m512i gone = _mm512_ternarylogic_epi64(before, after, unsafe, 0xB0);
+        const __m512i come = _mm512_ternarylogic_epi64(after, before, unsafe, 0xB0);
+        _mm512_store_si512(d.gone + i, gone);
+        _mm512_store_si512(d.come + i, come);
+        const __m512i any = _mm512_or_si512(gone, come);
+        changed |= static_cast<uint64_t>(_mm512_test_epi64_mask(any, any)) << i;
+    }
+#else
+    for (uint64_t bb = occupied; bb; bb &= bb - 1) {
+        const int square = lsb(bb);
+        const uint64_t before = from.targets[static_cast<std::size_t>(square)];
+        const uint64_t after = to.targets[static_cast<std::size_t>(square)];
+        const uint64_t unsafe = moved | (0 - ((moved >> square) & 1));
+        const uint64_t gone = before & (~after | unsafe);
+        const uint64_t come = after & (~before | unsafe);
+        d.gone[square] = gone;
+        d.come[square] = come;
+        changed |= static_cast<uint64_t>((gone | come) != 0) << square;
+    }
+#endif
+    d.changed = changed;
+}
+
+// Rows that turn an accumulator for `d.from` into one for `d.to`, both seen
+// through `view`. Starts loading every row, so that they arrive together.
+void collect_changes(const Network& net, const View& view, int perspective, const Difference& d, Changes& changes) {
+    const NnueFeatures& from = *d.from;
+    const NnueFeatures& to = *d.to;
+
+    const int8_t* kps = net.kps + static_cast<std::size_t>(view.bucket * kKpsPlane) * kAcc;
     const int* kps_plane = kPlane.kps[perspective];
-    for (uint64_t bb = moved; bb; bb &= bb - 1) {
+    for (uint64_t bb = d.moved; bb; bb &= bb - 1) {
         const int square = lsb(bb);
         const int oriented = square ^ view.orient;
         const int before = from.board[static_cast<std::size_t>(square)];
@@ -735,83 +963,110 @@ void collect_changes(const Network& net, const View& view, int perspective,
         changes.kps_add.push_if(kps + (kps_plane[after & 15] + oriented) * kAcc, after >= 0);
     }
 
-    const int* ten_plane = kPlane.ten[perspective];
-    for (int flag = 0; flag < kTenFlags; ++flag) {
-        const uint64_t flagged_before = from.tension[flag];
-        const uint64_t flagged_after = to.tension[flag];
-        // A tension row changes where the flag changed, or where it is set and
-        // the piece carrying it is a different one.
-        const uint64_t touched = (flagged_before ^ flagged_after) | ((flagged_before | flagged_after) & moved);
-        const int16_t* ten = net.ten + static_cast<std::size_t>(flag * kTenPlane) * kTenWidth;
-        for (uint64_t bb = touched; bb; bb &= bb - 1) {
-            const int square = lsb(bb);
-            const int oriented = square ^ view.orient;
-            const int before = from.board[static_cast<std::size_t>(square)];
-            const int after = to.board[static_cast<std::size_t>(square)];
-            changes.ten_sub.push_if(ten + (ten_plane[before & 15] + oriented) * kTenWidth, (flagged_before >> square) & 1);
-            changes.ten_add.push_if(ten + (ten_plane[after & 15] + oriented) * kTenWidth, (flagged_after >> square) & 1);
+    const std::size_t width = static_cast<std::size_t>(net.threat_width);
+    auto push_rows = [&](RowList<256>& list, const NnueFeatures& f, int square, uint64_t victims) {
+        for (; victims; victims &= victims - 1) {
+            const int victim = lsb(victims);
+            const int index = kThreats.index(perspective, view.orient, f.board[static_cast<std::size_t>(square)], square,
+                                             f.board[static_cast<std::size_t>(victim)], victim);
+            const int8_t* row = net.threats + static_cast<std::size_t>(index) * width;
+            prefetch_bytes(row, width);
+            list.push(row);
         }
+    };
+    for (uint64_t bb = d.changed; bb; bb &= bb - 1) {
+        const int square = lsb(bb);
+        push_rows(changes.threat_sub, from, square, d.gone[square]);
+        push_rows(changes.threat_add, to, square, d.come[square]);
     }
 }
 
 // Cost of building `f`'s accumulator from the bias, in Changes::cost units.
-inline int rebuild_cost(const NnueFeatures& f) {
-    return 2 * count_bits(colour_pieces(f, white) | colour_pieces(f, black)) +
-           count_bits(f.tension[0]) + count_bits(f.tension[1]) + count_bits(f.tension[2]);
+inline int rebuild_cost(const NnueFeatures& f, int threat_cost) {
+    int threats = 0;
+    for (const uint64_t targets : f.targets)
+        threats += count_bits(targets);
+    return 2 * count_bits(colour_pieces(f, white) | colour_pieces(f, black)) + threat_cost * threats;
 }
 
-// Materializes one perspective's accumulator for `ply`, whose features must be
+// Where one perspective's accumulator of a ply comes from, and what to change.
+struct Update {
+    const int16_t* source = nullptr;
+    NnueRefreshEntry* entry = nullptr;  // the refresh-cache entry it came from, if it did
+    Changes changes;
+};
+
+// Prepares one perspective's accumulator for `ply`, whose features must be
 // ready. The source is the nearest ancestor already computed for the same king
 // bucket and mirror - however many plies back, intermediate plies are never
 // touched - and otherwise the refresh-cache entry for that bucket and mirror.
-void update_accumulator(thrawn::Position* pos, int ply, int perspective, const Network& net) {
-    NnueState& state = pos->nnue_stack[static_cast<std::size_t>(ply)];
-    const NnueFeatures& to = state.features;
-    const View view = make_view(perspective, king_square(to, perspective));
+// `d` is reused when it already holds the difference to that source.
+void plan_update(thrawn::Position* pos, int ply, int perspective, const Network& net, Difference& d, Update& update) {
+    const NnueFeatures& to = pos->nnue_stack[static_cast<std::size_t>(ply)].features;
+    const View view = make_view(perspective, to.pieces);
 
-    const int16_t* source = nullptr;
     const NnueFeatures* from = nullptr;
     for (int i = ply - 1; i >= 0; --i) {
         const NnueState& ancestor = pos->nnue_stack[static_cast<std::size_t>(i)];
         const int holder = ancestor.acc_ply[perspective];
         if (holder < 0)
             continue;
-        if (make_view(perspective, king_square(ancestor.features, perspective)).key == view.key) {
-            source = pos->nnue_stack[static_cast<std::size_t>(holder)].acc[perspective].data();
+        if (make_view(perspective, ancestor.features.pieces).key == view.key) {
+            update.source = pos->nnue_stack[static_cast<std::size_t>(holder)].acc[perspective].data();
             from = &ancestor.features;
         }
         break;
     }
 
-    NnueRefreshEntry* entry = nullptr;
-    if (source == nullptr) {
-        entry = &pos->nnue_stack.refresh_cache().entries[perspective][static_cast<std::size_t>(view.key)];
-        if (entry->generation != net.generation) {
+    if (from == nullptr) {
+        NnueRefreshEntry& entry = pos->nnue_stack.refresh_cache().entries[perspective][static_cast<std::size_t>(view.key)];
+        if (entry.generation != net.generation) {
             // An unused entry is the accumulator of the empty board.
-            std::memcpy(entry->acc.data(), net.acc_bias, sizeof(entry->acc));
-            entry->features = kNoFeatures;
-            entry->generation = net.generation;
+            std::memcpy(entry.acc.data(), net.acc_bias, sizeof(entry.acc));
+            entry.features = kNoFeatures;
+            entry.generation = net.generation;
         }
-        source = entry->acc.data();
-        from = &entry->features;
+        update.entry = &entry;
+        update.source = entry.acc.data();
+        from = &entry.features;
     }
 
-    Changes changes;
-    collect_changes(net, view, perspective, *from, to, changes);
-    if (changes.cost() > rebuild_cost(to)) {
-        // Further from the source than from the empty board: build from the bias.
-        changes.clear();
-        collect_changes(net, view, perspective, kNoFeatures, to, changes);
-        source = net.acc_bias;
+    if (d.from != from)
+        find_difference(*from, to, d);
+    collect_changes(net, view, perspective, d, update.changes);
+
+    // Few updates change so much that the empty board might be nearer.
+    const int threat_cost = net.threat_width == kAcc ? 2 : 1;
+    if (update.changes.cost(threat_cost) > 32 && update.changes.cost(threat_cost) > rebuild_cost(to, threat_cost)) {
+        update.changes.clear();
+        find_difference(kNoFeatures, to, d);
+        collect_changes(net, view, perspective, d, update.changes);
+        update.source = net.acc_bias;
     }
+}
 
-    int16_t* dst = state.acc[perspective].data();
-    apply_changes(source, dst, changes);
-    state.acc_ply[perspective] = static_cast<int8_t>(ply);
+// Materializes the accumulators `ply` does not have yet. Both are planned
+// before either is computed, so the rows of the second load during the first.
+void update_accumulators(thrawn::Position* pos, int ply, const Network& net) {
+    NnueState& state = pos->nnue_stack[static_cast<std::size_t>(ply)];
+    if (state.acc_ply[white] >= 0 && state.acc_ply[black] >= 0)
+        return;
 
-    if (entry != nullptr) {
-        std::memcpy(entry->acc.data(), dst, sizeof(entry->acc));
-        entry->features = to;
+    Difference difference;
+    Update update[2];
+    for (int perspective = white; perspective <= black; ++perspective)
+        if (state.acc_ply[perspective] < 0)
+            plan_update(pos, ply, perspective, net, difference, update[perspective]);
+    for (int perspective = white; perspective <= black; ++perspective) {
+        if (state.acc_ply[perspective] >= 0)
+            continue;
+        int16_t* dst = state.acc[perspective].data();
+        apply_changes(update[perspective].source, dst, update[perspective].changes, net.threat_width);
+        state.acc_ply[perspective] = static_cast<int8_t>(ply);
+        if (NnueRefreshEntry* entry = update[perspective].entry) {
+            std::memcpy(entry->acc.data(), dst, sizeof(entry->acc));
+            entry->features = state.features;
+        }
     }
 }
 
@@ -912,9 +1167,23 @@ inline void encoder_narrow(const int32_t* sum, int16_t* gate) {
             std::clamp<int32_t>((sum[i] + (1 << (kPkOutShift - 1))) >> kPkOutShift, INT16_MIN, INT16_MAX));
 }
 
-void compute_gate(const Network& net, const NnueFeatures& f, int perspective, int16_t* gate) {
+// What one perspective's pawns add to the gate of each tail, as the side to
+// move and as the other side.
+void tail_gates(const Network& net, const uint8_t* s, std::array<std::array<int32_t, kMaxExperts>, 2>& gates) {
+    for (int side = 0; side < 2; ++side)
+        for (int e = 0; e < net.experts; ++e) {
+            int32_t sum = 0;
+            for (int j = 0; j < kPkHidden; ++j)
+                sum += s[j] * net.gate_w[side][e][j];
+            gates[static_cast<std::size_t>(side)][static_cast<std::size_t>(e)] = sum;
+        }
+}
+
+void compute_gate(const Network& net, const NnueFeatures& f, int perspective, NnuePkEntry& entry) {
     alignas(kAlign) uint8_t s[kPkHidden];
     encoder_hidden(net, f, perspective, s);
+    if (net.experts > 1)
+        tail_gates(net, s, entry.gates);
 
     alignas(kAlign) int32_t sum[kHalf];
 #if defined(CHIMAERA_SIMD)
@@ -946,12 +1215,12 @@ void compute_gate(const Network& net, const NnueFeatures& f, int perspective, in
         sum[i] = total;
     }
 #endif
-    encoder_narrow(sum, gate);
+    encoder_narrow(sum, entry.embedding.data());
 }
 
 // What the encoder's output depends on besides the pawns.
 inline uint32_t encoder_context(const NnueFeatures& f, int perspective) {
-    const View view = make_view(perspective, king_square(f, perspective));
+    const View view = make_view(perspective, f.pieces);
     return static_cast<uint32_t>(view.own_zone) |
            static_cast<uint32_t>(their_zone(view, king_square(f, perspective ^ 1))) << 1 |
            static_cast<uint32_t>(view.mirrored) << 3 |
@@ -977,9 +1246,9 @@ inline NnuePkEntry& encoder_slot(NnuePkCache& cache, const NnueFeatures& f, uint
 }
 
 // The encoder's output for one perspective, from the cache when this pawn
-// structure and king-zone context has been seen. The returned pointer is only
+// structure and king-zone context has been seen. The returned entry is only
 // valid until the next call with the same cache.
-const int16_t* cached_gate(NnuePkCache& cache, const Network& net, const NnueFeatures& f, int perspective) {
+const NnuePkEntry& cached_gate(NnuePkCache& cache, const Network& net, const NnueFeatures& f, int perspective) {
     const uint64_t white_pawns = f.pieces[P];
     const uint64_t black_pawns = f.pieces[p];
     const uint32_t context = encoder_context(f, perspective);
@@ -989,13 +1258,13 @@ const int16_t* cached_gate(NnuePkCache& cache, const Network& net, const NnueFea
     if (entry.generation != net.generation || entry.white_pawns != white_pawns ||
         entry.black_pawns != black_pawns || entry.context != context) {
         ++cache.misses;
-        compute_gate(net, f, perspective, entry.embedding.data());
+        compute_gate(net, f, perspective, entry);
         entry.white_pawns = white_pawns;
         entry.black_pawns = black_pawns;
         entry.context = context;
         entry.generation = net.generation;
     }
-    return entry.embedding.data();
+    return entry;
 }
 
 // ---------------------------------------------------------------------------
@@ -1006,14 +1275,17 @@ struct Trace {
     int bucket = 0;
     std::array<uint8_t, kAcc> x{};
     std::array<int32_t, kL1> l1{};
-    std::array<int32_t, kL2> l2{};
-    int32_t out = 0;
+    std::array<int32_t, kMaxExperts> tails{};
+    std::array<int32_t, kMaxExperts> gates{};
+    int64_t out = 0;  // on the scale kOutOne, or kMixOne with several tails
     int cp = 0;
+    int doubt = 0;
 };
 
-// out[i] = (clamp(acc[i], 0, 255) * clamp(acc[i + 384] + gate[i], 0, 255)) >> 9
+// out[i] = (clamp(acc[i], 0, 255) * clamp(acc[i + 512] + gate[i], 0, 255) + 256) >> 9
 //
-// The vector versions clamp only the first factor on both sides: a negative
+// The rounding is that of a high-half multiply on factors scaled by 64:
+// (64 a * g + 2^14) >> 15. The vector versions clamp only the first factor on both sides: a negative
 // second factor makes the product negative and the unsigned narrowing at the
 // end takes it to 0, which is what clamping it first would have given.
 void pairwise(const int16_t* acc, const int16_t* gate, uint8_t* out) {
@@ -1026,10 +1298,10 @@ void pairwise(const int16_t* acc, const int16_t* gate, uint8_t* out) {
         __m512i a1 = _mm512_loadu_si512(acc + i + 32);
         __m512i g0 = _mm512_adds_epi16(_mm512_loadu_si512(acc + kHalf + i), _mm512_loadu_si512(gate + i));
         __m512i g1 = _mm512_adds_epi16(_mm512_loadu_si512(acc + kHalf + i + 32), _mm512_loadu_si512(gate + i + 32));
-        a0 = _mm512_slli_epi16(_mm512_max_epi16(_mm512_min_epi16(a0, one), zero), 16 - kPairShift);
-        a1 = _mm512_slli_epi16(_mm512_max_epi16(_mm512_min_epi16(a1, one), zero), 16 - kPairShift);
-        const __m512i p0 = _mm512_mulhi_epi16(a0, _mm512_min_epi16(g0, one));
-        const __m512i p1 = _mm512_mulhi_epi16(a1, _mm512_min_epi16(g1, one));
+        a0 = _mm512_slli_epi16(_mm512_max_epi16(_mm512_min_epi16(a0, one), zero), 15 - kPairShift);
+        a1 = _mm512_slli_epi16(_mm512_max_epi16(_mm512_min_epi16(a1, one), zero), 15 - kPairShift);
+        const __m512i p0 = _mm512_mulhrs_epi16(a0, _mm512_min_epi16(g0, one));
+        const __m512i p1 = _mm512_mulhrs_epi16(a1, _mm512_min_epi16(g1, one));
         _mm512_storeu_si512(out + i, _mm512_permutexvar_epi64(order, _mm512_packus_epi16(p0, p1)));
     }
 #elif defined(USE_AVX2)
@@ -1040,10 +1312,10 @@ void pairwise(const int16_t* acc, const int16_t* gate, uint8_t* out) {
         __m256i a1 = vec_load(acc + i + 16);
         const __m256i g0 = _mm256_adds_epi16(vec_load(acc + kHalf + i), vec_load(gate + i));
         const __m256i g1 = _mm256_adds_epi16(vec_load(acc + kHalf + i + 16), vec_load(gate + i + 16));
-        a0 = _mm256_slli_epi16(_mm256_max_epi16(_mm256_min_epi16(a0, one), zero), 16 - kPairShift);
-        a1 = _mm256_slli_epi16(_mm256_max_epi16(_mm256_min_epi16(a1, one), zero), 16 - kPairShift);
-        const __m256i p0 = _mm256_mulhi_epi16(a0, _mm256_min_epi16(g0, one));
-        const __m256i p1 = _mm256_mulhi_epi16(a1, _mm256_min_epi16(g1, one));
+        a0 = _mm256_slli_epi16(_mm256_max_epi16(_mm256_min_epi16(a0, one), zero), 15 - kPairShift);
+        a1 = _mm256_slli_epi16(_mm256_max_epi16(_mm256_min_epi16(a1, one), zero), 15 - kPairShift);
+        const __m256i p0 = _mm256_mulhrs_epi16(a0, _mm256_min_epi16(g0, one));
+        const __m256i p1 = _mm256_mulhrs_epi16(a1, _mm256_min_epi16(g1, one));
         const __m256i packed = _mm256_permute4x64_epi64(_mm256_packus_epi16(p0, p1), 0xD8);
         _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + i), packed);
     }
@@ -1055,18 +1327,17 @@ void pairwise(const int16_t* acc, const int16_t* gate, uint8_t* out) {
         int16x8_t a1 = vld1q_s16(acc + i + 8);
         const int16x8_t g0 = vqaddq_s16(vld1q_s16(acc + kHalf + i), vld1q_s16(gate + i));
         const int16x8_t g1 = vqaddq_s16(vld1q_s16(acc + kHalf + i + 8), vld1q_s16(gate + i + 8));
-        // vqdmulh doubles the product, so the pre-shift is one bit shorter.
         a0 = vshlq_n_s16(vmaxq_s16(vminq_s16(a0, one), zero), 15 - kPairShift);
         a1 = vshlq_n_s16(vmaxq_s16(vminq_s16(a1, one), zero), 15 - kPairShift);
-        const int16x8_t p0 = vqdmulhq_s16(a0, vminq_s16(g0, one));
-        const int16x8_t p1 = vqdmulhq_s16(a1, vminq_s16(g1, one));
+        const int16x8_t p0 = vqrdmulhq_s16(a0, vminq_s16(g0, one));
+        const int16x8_t p1 = vqrdmulhq_s16(a1, vminq_s16(g1, one));
         vst1q_u8(out + i, vcombine_u8(vqmovun_s16(p0), vqmovun_s16(p1)));
     }
 #else
     for (int i = 0; i < kHalf; ++i) {
         const int a = std::clamp<int>(acc[i], 0, kActOne);
         const int g = std::clamp<int>(acc[kHalf + i] + gate[i], 0, kActOne);
-        out[i] = static_cast<uint8_t>((a * g) >> kPairShift);
+        out[i] = static_cast<uint8_t>((a * g + (1 << (kPairShift - 1))) >> kPairShift);
     }
 #endif
 }
@@ -1198,8 +1469,8 @@ void l1_forward(const Network& net, int bucket, const uint8_t* x, int32_t* l1) {
 // l2 = bias + W * y. Inputs are taken two at a time: each weight row holds,
 // for every output, the pair of weights that meets one pair of inputs, which
 // is the shape of an int16 multiply-add.
-void l2_forward(const Network& net, int bucket, const int16_t* y, int32_t* l2) {
-    const int32_t* bias = net.l2b[bucket];
+void l2_forward(const Tail& tail, int bucket, const int16_t* y, int32_t* l2) {
+    const int32_t* bias = tail.l2b[bucket];
 #if defined(USE_AVX512)
     __m512i sum0 = _mm512_loadu_si512(bias);
     __m512i sum1 = _mm512_loadu_si512(bias + 16);
@@ -1207,7 +1478,7 @@ void l2_forward(const Network& net, int bucket, const int16_t* y, int32_t* l2) {
         int32_t in;
         std::memcpy(&in, y + 2 * pair, sizeof(in));
         const __m512i v = _mm512_set1_epi32(in);
-        const int16_t* w = net.l2w[bucket][pair];
+        const int16_t* w = tail.l2w[bucket][pair];
         sum0 = _mm512_add_epi32(sum0, _mm512_madd_epi16(v, _mm512_loadu_si512(w)));
         sum1 = _mm512_add_epi32(sum1, _mm512_madd_epi16(v, _mm512_loadu_si512(w + 32)));
     }
@@ -1221,7 +1492,7 @@ void l2_forward(const Network& net, int bucket, const int16_t* y, int32_t* l2) {
         int32_t in;
         std::memcpy(&in, y + 2 * pair, sizeof(in));
         const __m256i v = _mm256_set1_epi32(in);
-        const int16_t* w = net.l2w[bucket][pair];
+        const int16_t* w = tail.l2w[bucket][pair];
         for (int r = 0; r < 4; ++r)
             sum[r] = _mm256_add_epi32(sum[r], _mm256_madd_epi16(v, vec_load(w + 16 * r)));
     }
@@ -1234,7 +1505,7 @@ void l2_forward(const Network& net, int bucket, const int16_t* y, int32_t* l2) {
     for (int pair = 0; pair < kL2In / 2; ++pair) {
         const int16_t a = y[2 * pair];
         const int16_t b = y[2 * pair + 1];
-        const int16_t* w = net.l2w[bucket][pair];
+        const int16_t* w = tail.l2w[bucket][pair];
         for (int r = 0; r < 4; ++r) {
             const int16x8x2_t wr = vld2q_s16(w + 16 * r);  // val[0]: weights of a, val[1]: weights of b
             sum[2 * r] = vmlal_n_s16(sum[2 * r], vget_low_s16(wr.val[0]), a);
@@ -1251,7 +1522,7 @@ void l2_forward(const Network& net, int bucket, const int16_t* y, int32_t* l2) {
     for (int pair = 0; pair < kL2In / 2; ++pair) {
         const int a = y[2 * pair];
         const int b = y[2 * pair + 1];
-        const int16_t* w = net.l2w[bucket][pair];
+        const int16_t* w = tail.l2w[bucket][pair];
         for (int o = 0; o < kL2; ++o)
             l2[o] += a * w[2 * o] + b * w[2 * o + 1];
     }
@@ -1304,9 +1575,9 @@ void l1_activate(const int32_t* l1, int16_t* y) {
 }
 
 // out = bias + w . (clamp(l2, 0, 1016 << 12) >> 12)
-int32_t l3_forward(const Network& net, int bucket, const int32_t* l2) {
-    const int16_t* w = net.l3w[bucket];
-    int32_t out = net.l3b[bucket];
+int32_t l3_forward(const Tail& tail, int bucket, const int32_t* l2) {
+    const int16_t* w = tail.l3w[bucket];
+    int32_t out = tail.l3b[bucket];
 #if defined(USE_AVX512)
     // The activation fits in the low int16 of its lane and the weight is
     // sign-extended into its own, so an int16 multiply-add is their product.
@@ -1345,27 +1616,58 @@ int32_t l3_forward(const Network& net, int bucket, const int32_t* l2) {
     return out;
 }
 
+inline int to_centipawns(const Network& net, int64_t out) {
+    const int64_t cp = out * net.eval_scale / (net.experts > 1 ? kMixOne : kOutOne);
+    return static_cast<int>(std::clamp<int64_t>(cp, -kMaxEval, kMaxEval));
+}
+
+inline int to_doubt(int32_t out) {
+    return static_cast<int>(std::clamp<int64_t>(static_cast<int64_t>(out) * kDoubtOne / kOutOne, 0, kMaxDoubt));
+}
+
+struct Evaluation {
+    int cp = 0;
+    int doubt = 0;
+};
+
 // Everything after the pairwise activation. `x` holds the side to move's half
-// first.
-int32_t forward_tail(const Network& net, int bucket, const uint8_t* x, Trace* trace) {
+// first; `gates` weigh the tails if there are several.
+Evaluation forward(const Network& net, int bucket, const uint8_t* x, const int32_t* gates, Trace* trace) {
     alignas(kAlign) int32_t l1[kL1];
     alignas(kAlign) int16_t y[kL2In];
     alignas(kAlign) int32_t l2[kL2];
     l1_forward(net, bucket, x, l1);
     l1_activate(l1, y);
-    l2_forward(net, bucket, y, l2);
-    const int32_t out = l3_forward(net, bucket, l2);
 
+    int64_t out = 0;
+    for (int e = 0; e < net.experts; ++e) {
+        const int gate = net.experts > 1 ? std::clamp(gates[e], 0, kL1Clamp) : 1;
+        if (gate == 0 && trace == nullptr)
+            continue;
+        l2_forward(net.tail[e], bucket, y, l2);
+        const int32_t value = l3_forward(net.tail[e], bucket, l2);
+        out += static_cast<int64_t>(value) * gate;
+        if (trace != nullptr) {
+            trace->tails[static_cast<std::size_t>(e)] = value;
+            trace->gates[static_cast<std::size_t>(e)] = gate;
+        }
+    }
+
+    Evaluation result;
+    result.cp = to_centipawns(net, out);
+    if (net.has_doubt) {
+        l2_forward(net.doubt_tail, bucket, y, l2);
+        result.doubt = to_doubt(l3_forward(net.doubt_tail, bucket, l2));
+    }
     if (trace != nullptr) {
         std::copy(l1, l1 + kL1, trace->l1.begin());
-        std::copy(l2, l2 + kL2, trace->l2.begin());
+        trace->bucket = bucket;
+        std::copy(x, x + kAcc, trace->x.begin());
+        trace->out = out;
+        trace->cp = result.cp;
+        trace->doubt = result.doubt;
     }
-    return out;
-}
-
-inline int to_centipawns(const Network& net, int32_t out) {
-    const int64_t cp = static_cast<int64_t>(out) * net.eval_scale / kOutOne;
-    return static_cast<int>(std::clamp<int64_t>(cp, -kMaxEval, kMaxEval));
+    return result;
 }
 
 // ---------------------------------------------------------------------------
@@ -1376,20 +1678,18 @@ inline int to_centipawns(const Network& net, int32_t out) {
 
 void reference_accumulator(const Network& net, const NnueFeatures& f, int perspective, int16_t* acc) {
     std::memcpy(acc, net.acc_bias, kAcc * sizeof(int16_t));
-    auto add = [&](const int16_t* row, int width) {
+    auto add = [&](const int8_t* row, int width) {
         for (int i = 0; i < width; ++i)
             acc[i] = static_cast<int16_t>(acc[i] + row[i]);
     };
     for_each_feature(
         f, perspective,
         [&](int index) { add(net.kps + static_cast<std::size_t>(index) * kAcc, kAcc); },
-        [&](int index) { add(net.ten + static_cast<std::size_t>(index) * kTenWidth, kTenWidth); },
+        [&](int index) { add(net.threats + static_cast<std::size_t>(index) * net.threat_width, net.threat_width); },
         [](int) {});
 }
 
-void reference_gate(const Network& net, const NnueFeatures& f, int perspective, int16_t* gate) {
-    uint8_t s[kPkHidden];
-    encoder_hidden(net, f, perspective, s);
+void reference_gate(const Network& net, const uint8_t* s, int16_t* gate) {
     int32_t sum[kHalf];
     for (int i = 0; i < kHalf; ++i) {
         sum[i] = net.pk2b[i];
@@ -1399,20 +1699,41 @@ void reference_gate(const Network& net, const NnueFeatures& f, int perspective, 
     encoder_narrow(sum, gate);
 }
 
-void reference_trace(const Network& net, const NnueFeatures& f, int side_to_move, Trace& trace) {
-    trace.bucket = output_bucket(f);
+int32_t reference_tail(const Tail& tail, int bucket, const int32_t* y) {
+    int32_t out = tail.l3b[bucket];
+    for (int o = 0; o < kL2; ++o) {
+        int32_t sum = tail.l2b[bucket][o];
+        for (int i = 0; i < kL2In; ++i)
+            sum += y[i] * tail.l2w[bucket][i / 2][o * 2 + i % 2];
+        out += (std::clamp<int32_t>(sum, 0, kL2Clamp) >> kL2Shift) * tail.l3w[bucket][o];
+    }
+    return out;
+}
 
+void reference_trace(const Network& net, const NnueFeatures& f, int side_to_move, Trace& trace) {
+    trace.bucket = output_bucket(f, side_to_move);
+
+    int32_t gates[kMaxExperts] = {};
+    for (int e = 0; e < net.experts; ++e)
+        gates[e] = net.experts > 1 ? net.gate_b[e] : 1;
     for (int side = 0; side < 2; ++side) {
         const int perspective = side_to_move ^ side;
         int16_t acc[kAcc];
         int16_t gate[kHalf];
+        uint8_t s[kPkHidden];
         reference_accumulator(net, f, perspective, acc);
-        reference_gate(net, f, perspective, gate);
+        encoder_hidden(net, f, perspective, s);
+        reference_gate(net, s, gate);
         for (int i = 0; i < kHalf; ++i) {
             const int a = std::clamp<int>(acc[i], 0, kActOne);
             const int g = std::clamp<int>(acc[kHalf + i] + gate[i], 0, kActOne);
-            trace.x[static_cast<std::size_t>(side * kHalf + i)] = static_cast<uint8_t>((a * g) >> kPairShift);
+            trace.x[static_cast<std::size_t>(side * kHalf + i)] =
+                static_cast<uint8_t>((a * g + (1 << (kPairShift - 1))) >> kPairShift);
         }
+        if (net.experts > 1)
+            for (int e = 0; e < net.experts; ++e)
+                for (int j = 0; j < kPkHidden; ++j)
+                    gates[e] += s[j] * net.gate_w[side][e][j];
     }
 
     const int b = trace.bucket;
@@ -1431,16 +1752,15 @@ void reference_trace(const Network& net, const NnueFeatures& f, int side_to_move
         y[kL1 + o] = (m * m) >> kL1SquareShift;
     }
 
-    int32_t out = net.l3b[b];
-    for (int o = 0; o < kL2; ++o) {
-        int32_t sum = net.l2b[b][o];
-        for (int i = 0; i < kL2In; ++i)
-            sum += y[i] * net.l2w[b][i / 2][o * 2 + i % 2];
-        trace.l2[static_cast<std::size_t>(o)] = sum;
-        out += (std::clamp<int32_t>(sum, 0, kL2Clamp) >> kL2Shift) * net.l3w[b][o];
+    trace.out = 0;
+    for (int e = 0; e < net.experts; ++e) {
+        const std::size_t at = static_cast<std::size_t>(e);
+        trace.gates[at] = std::clamp(gates[e], 0, kL1Clamp);
+        trace.tails[at] = reference_tail(net.tail[e], b, y);
+        trace.out += static_cast<int64_t>(trace.tails[at]) * trace.gates[at];
     }
-    trace.out = out;
-    trace.cp = to_centipawns(net, out);
+    trace.cp = to_centipawns(net, trace.out);
+    trace.doubt = net.has_doubt ? to_doubt(reference_tail(net.doubt_tail, b, y)) : 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -1460,76 +1780,65 @@ void prefetch_move_rows(const thrawn::Position* pos, const Network& net) {
         return;
     const int piece = get_move_piece(move);
     for (int perspective = white; perspective <= black; ++perspective) {
-        const View view = make_view(perspective, lsb(pos->piece_bitboards[perspective == white ? K : k]));
-        const int16_t* rows = net.kps + static_cast<std::size_t>(view.bucket * kKpsPlane + kPlane.kps[perspective][piece]) * kAcc;
-        prefetch_bytes(rows + (get_move_source(move) ^ view.orient) * kAcc, kAcc * sizeof(int16_t));
-        prefetch_bytes(rows + (get_move_target(move) ^ view.orient) * kAcc, kAcc * sizeof(int16_t));
+        const View view = make_view(perspective, pos->piece_bitboards);
+        const int8_t* rows = net.kps + static_cast<std::size_t>(view.bucket * kKpsPlane + kPlane.kps[perspective][piece]) * kAcc;
+        prefetch_bytes(rows + (get_move_source(move) ^ view.orient) * kAcc, kAcc);
+        prefetch_bytes(rows + (get_move_target(move) ^ view.orient) * kAcc, kAcc);
     }
 }
 
-// Brings the features and both accumulators of the current ply up to date.
-void materialize(thrawn::Position* pos, const Network& net) {
-    const int ply = pos->ply;
-    NnueState& state = pos->nnue_stack[static_cast<std::size_t>(ply)];
+// Works out the features of the current ply unless that has been done.
+inline NnueState& prepare_features(thrawn::Position* pos, const Network& net) {
+    NnueState& state = pos->nnue_stack[static_cast<std::size_t>(pos->ply)];
     if (!state.features_ready) {
         prefetch_move_rows(pos, net);
-        state.features = compute_features(pos);
+        compute_features(pos, state.features);
         state.features_ready = true;
     }
-    for (int perspective = white; perspective <= black; ++perspective)
-        if (state.acc_ply[perspective] < 0)
-            update_accumulator(pos, ply, perspective, net);
+    return state;
 }
 
-int evaluate_position(thrawn::Position* pos, const Network& net, Trace* trace) {
+Evaluation evaluate_position(thrawn::Position* pos, const Network& net, Trace* trace) {
     if (!has_both_kings(pos))
-        return 0;
+        return {};
 
     const int ply = pos->ply;
     const int side_to_move = pos->colour_to_move;
     if (ply < 0 || ply > MAX_DEPTH) {
         Trace scratch;
-        reference_trace(net, compute_features(pos), side_to_move, trace != nullptr ? *trace : scratch);
-        return trace != nullptr ? trace->cp : scratch.cp;
+        Trace& result = trace != nullptr ? *trace : scratch;
+        NnueFeatures features;
+        compute_features(pos, features);
+        reference_trace(net, features, side_to_move, result);
+        return {result.cp, result.doubt};
     }
 
-    NnueState& state = pos->nnue_stack[static_cast<std::size_t>(ply)];
-    if (!state.features_ready) {
-        state.features = compute_features(pos);
-        state.features_ready = true;
-    }
+    NnueState& state = prepare_features(pos, net);
     // The encoder cache does not fit in the CPU's caches either: ask for both
     // entries now, so they arrive while the accumulators are brought up to date.
     NnuePkCache& cache = pos->nnue_stack.pk_cache();
     for (int perspective = white; perspective <= black; ++perspective)
         prefetch_bytes(&encoder_slot(cache, state.features, encoder_context(state.features, perspective)),
                        sizeof(NnuePkEntry));
-
-    for (int perspective = white; perspective <= black; ++perspective)
-        if (state.acc_ply[perspective] < 0)
-            update_accumulator(pos, ply, perspective, net);
+    update_accumulators(pos, ply, net);
 
     // Each half is activated right after its encoder lookup: the second lookup
     // may reuse the cache slot the first one returned.
     alignas(kAlign) uint8_t x[kAcc];
+    int32_t gates[kMaxExperts];
+    if (net.experts > 1)
+        std::copy(net.gate_b, net.gate_b + net.experts, gates);
     for (int side = 0; side < 2; ++side) {
         const int perspective = side_to_move ^ side;
         const int holder = state.acc_ply[perspective];
         const int16_t* acc = pos->nnue_stack[static_cast<std::size_t>(holder)].acc[perspective].data();
-        const int16_t* gate = cached_gate(cache, net, state.features, perspective);
-        pairwise(acc, gate, x + side * kHalf);
+        const NnuePkEntry& encoded = cached_gate(cache, net, state.features, perspective);
+        pairwise(acc, encoded.embedding.data(), x + side * kHalf);
+        if (net.experts > 1)
+            for (int e = 0; e < net.experts; ++e)
+                gates[e] += encoded.gates[static_cast<std::size_t>(side)][static_cast<std::size_t>(e)];
     }
-
-    const int bucket = output_bucket(state.features);
-    const int32_t out = forward_tail(net, bucket, x, trace);
-    const int cp = to_centipawns(net, out);
-    if (trace != nullptr) {
-        trace->bucket = bucket;
-        std::copy(x, x + kAcc, trace->x.begin());
-        trace->out = out;
-        trace->cp = cp;
-    }
-    return cp;
+    return forward(net, output_bucket(state.features, side_to_move), x, gates, trace);
 }
 
 template <typename Values>
@@ -1609,25 +1918,28 @@ void nnue_prefetch_eval(thrawn::Position* pos) {
     prefetch_bytes(&pos->nnue_stack.eval_cache().entry(pos->zobristKey), 1);
 }
 
-int nnue_evaluate(thrawn::Position* pos) {
+int nnue_evaluate(thrawn::Position* pos, int* doubt) {
     const Network* net = current_network();
     if (net == nullptr)
         return 0;
 
     const uint64_t key = pos->zobristKey ^ (net->generation * 0x9E3779B97F4A7C15ULL);
     uint64_t& entry = pos->nnue_stack.eval_cache().entry(pos->zobristKey);
-    if (((entry ^ key) >> 16) == 0)
-        return static_cast<int16_t>(entry & 0xFFFF);
-
-    const int value = evaluate_position(pos, *net, nullptr);
-    entry = (key & ~uint64_t{0xFFFF}) | static_cast<uint16_t>(value);
-    return value;
+    if (((entry ^ key) >> 24) != 0) {
+        const Evaluation value = evaluate_position(pos, *net, nullptr);
+        entry = (key & ~uint64_t{0xFFFFFF}) | static_cast<uint64_t>(value.doubt) << 16 | static_cast<uint16_t>(value.cp);
+    }
+    if (doubt != nullptr)
+        *doubt = static_cast<int>(entry >> 16 & 0xFF);
+    return static_cast<int16_t>(entry & 0xFFFF);
 }
 
 void nnue_prepare_children(thrawn::Position* pos) {
     const Network* net = current_network();
-    if (net != nullptr && has_both_kings(pos) && pos->ply >= 0 && pos->ply <= MAX_DEPTH)
-        materialize(pos, *net);
+    if (net != nullptr && has_both_kings(pos) && pos->ply >= 0 && pos->ply <= MAX_DEPTH) {
+        prepare_features(pos, *net);
+        update_accumulators(pos, pos->ply, *net);
+    }
 }
 
 void nnue_on_null_move(thrawn::Position* pos, int child_ply) {
@@ -1663,8 +1975,9 @@ std::string nnue_trace_line(thrawn::Position* pos) {
 
     Trace trace;
     evaluate_position(pos, *net, &trace);
+    const std::string doubt = net->has_doubt ? " | unsure " + std::to_string(trace.doubt) : "";
     const auto nonzero = std::count_if(trace.x.begin(), trace.x.end(), [](uint8_t v) { return v != 0; });
-    return "eval " + std::to_string(trace.cp) + " | out " + std::to_string(trace.out) +
+    return "eval " + std::to_string(trace.cp) + " | out " + std::to_string(trace.out) + doubt +
            " | bucket " + std::to_string(trace.bucket) + " | nnz " + std::to_string(nonzero) +
            " | l1 " + join(trace.l1);
 }
@@ -1673,20 +1986,21 @@ std::string nnue_feature_line(const thrawn::Position* pos) {
     if (!has_both_kings(pos))
         return "position needs both kings";
 
-    const NnueFeatures features = compute_features(pos);
+    NnueFeatures features;
+    compute_features(pos, features);
     std::string text;
     for (int perspective = white; perspective <= black; ++perspective) {
-        std::vector<int> kps, ten, pk;
+        std::vector<int> kps, threats, pk;
         for_each_feature(
             features, perspective,
             [&](int index) { kps.push_back(index); },
-            [&](int index) { ten.push_back(index); },
+            [&](int index) { threats.push_back(index); },
             [&](int index) { pk.push_back(index); });
         std::sort(kps.begin(), kps.end());
-        std::sort(ten.begin(), ten.end());
+        std::sort(threats.begin(), threats.end());
         std::sort(pk.begin(), pk.end());
         text += perspective == white ? "w" : " ; b";
-        text += " kps=" + join(kps) + " ten=" + join(ten) + " pk=" + join(pk);
+        text += " kps=" + join(kps) + " thr=" + join(threats) + " pk=" + join(pk);
     }
     return text;
 }
@@ -1709,13 +2023,14 @@ bool nnue_verify_position(thrawn::Position* pos, std::string* error) {
     Trace fast;
     evaluate_position(pos, *net, &fast);
 
-    const NnueFeatures features = compute_features(pos);
+    NnueFeatures features;
+    compute_features(pos, features);
     Trace reference;
     reference_trace(*net, features, pos->colour_to_move, reference);
 
     const NnueState& state = pos->nnue_stack[static_cast<std::size_t>(pos->ply)];
     std::size_t at = 0;
-    if (state.features.pieces != features.pieces || state.features.tension != features.tension ||
+    if (state.features.pieces != features.pieces || state.features.targets != features.targets ||
         state.features.board != features.board)
         return fail("stack features do not match the board");
     for (int piece = P; piece <= k; ++piece)
@@ -1740,10 +2055,13 @@ bool nnue_verify_position(thrawn::Position* pos, std::string* error) {
     if (first_difference(fast.l1, reference.l1, kL1, at))
         return fail("l1 differs at " + std::to_string(at) + ": " + std::to_string(fast.l1[at]) + " vs " +
                     std::to_string(reference.l1[at]));
-    if (first_difference(fast.l2, reference.l2, kL2, at))
-        return fail("l2 differs at " + std::to_string(at) + ": " + std::to_string(fast.l2[at]) + " vs " +
-                    std::to_string(reference.l2[at]));
-    if (fast.out != reference.out || fast.cp != reference.cp)
+    if (first_difference(fast.tails, reference.tails, static_cast<std::size_t>(net->experts), at))
+        return fail("tail " + std::to_string(at) + " differs: " + std::to_string(fast.tails[at]) + " vs " +
+                    std::to_string(reference.tails[at]));
+    if (first_difference(fast.gates, reference.gates, static_cast<std::size_t>(net->experts), at))
+        return fail("gate of tail " + std::to_string(at) + " differs: " + std::to_string(fast.gates[at]) + " vs " +
+                    std::to_string(reference.gates[at]));
+    if (fast.out != reference.out || fast.cp != reference.cp || fast.doubt != reference.doubt)
         return fail("output differs: " + std::to_string(fast.out) + " vs " + std::to_string(reference.out));
     return true;
 }
