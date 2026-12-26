@@ -97,8 +97,8 @@ DEPS    := $(OBJECTS:.o=.d)
 #   The network must be in the Chimaera format (thrawn-nnue/docs/
 #   chimaera_spec.md).
 ###############################################################################
-NNUE_FILE ?= $(abspath nn/chimaera-50b-s214.nnue)
-# Surfaced in UCI info strings (e.g. "Loaded embedded default NNUE (chimaera-50b-s214)").
+NNUE_FILE ?= $(abspath nn/chimaera-v2-5b-s200.nnue)
+# Surfaced in UCI info strings (e.g. "Loaded embedded default NNUE (chimaera-v2-5b-s200)").
 NNUE_NAME := $(basename $(notdir $(NNUE_FILE)))
 EMBED_OBJ := src/nnue_embedded_data.o
 
