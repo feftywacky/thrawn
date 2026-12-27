@@ -7,7 +7,8 @@ Thrawn's ratings are tracked by [CCRL](https://computerchess.org.uk/ccrl/404/).
 
 | Version | [CCRL Blitz](https://computerchess.org.uk/404/cgi/compare_engines.cgi?family=Thrawn&print=Rating+list&print=Results+table&print=LOS+table&print=Ponder+hit+table&print=Eval+difference+table&print=Comopp+gamenum+table&print=Overlap+table&print=Score+with+common+opponents) | [CCRL 40/15](https://computerchess.org.uk/4040/cgi/compare_engines.cgi?family=Thrawn&print=Rating+list&print=Results+table&print=LOS+table&print=Ponder+hit+table&print=Eval+difference+table&print=Comopp+gamenum+table&print=Overlap+table&print=Score+with+common+opponents) | Eval |
 | --- | --- | --- | --- |
-| v3.3 | 3639 | 3531 | [thrawn-nn-2](https://github.com/feftywacky/thrawn-nnue/releases/tag/thrawn-nn-2) |
+| v4.0 | Currently in testing | Currently in testing | [thrawn-nn-3](https://github.com/feftywacky/thrawn-nnue/releases/tag/thrawn-nn-3) |
+| v3.3 | 3639 | 3529 | [thrawn-nn-2](https://github.com/feftywacky/thrawn-nnue/releases/tag/thrawn-nn-2) |
 | v3.2 | 3592 | 3524 | [thrawn-nn-2](https://github.com/feftywacky/thrawn-nnue/releases/tag/thrawn-nn-2) |
 | v3.1 | 3470 | 3396 | [thrawn-nn-2](https://github.com/feftywacky/thrawn-nnue/releases/tag/thrawn-nn-2) |
 | v3.0 | 2942 | - | [thrawn-nn-1](https://github.com/feftywacky/thrawn-nnue/releases/tag/thrawn-nn-1) |
